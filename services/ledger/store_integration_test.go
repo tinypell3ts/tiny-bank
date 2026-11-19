@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -451,16 +452,151 @@ func TestConcurrentDepositsAndTransfersDontDeadlock(t *testing.T) {
 	wantBalance(t, s, bob, gbp(1000))
 }
 
-// TestOnlyFundingAccountsCanBeSplit: a post locks only the one shard it
-// picks, so a customer account, whose balance must be checked as a whole,
-// may not be split. The ledger never splits one, and the database refuses
-// it if anything else tries.
-func TestOnlyFundingAccountsCanBeSplit(t *testing.T) {
+// split splits account into n shards, as the ledger's split endpoint does,
+// and makes s reread which accounts are split.
+func split(t *testing.T, s *Store, account uuid.UUID, n int16) {
+	t.Helper()
+	if _, err := s.pool.Exec(t.Context(), `INSERT INTO accounts (id, kind, currency) VALUES ($1, 'customer', 'GBP')
+		ON CONFLICT (id) DO NOTHING`, account); err != nil { // as its first journal would
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(t.Context(), `UPDATE accounts SET shards = $2 WHERE id = $1`, account, n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(t.Context(), `INSERT INTO account_shards (account_id, kind, shard)
+		SELECT id, kind, g FROM accounts, generate_series(1, $2::int - 1) AS g WHERE id = $1`, account, n); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.split = nil
+	s.mu.Unlock()
+}
+
+// minShard is the lowest balance of any of account's shards.
+func minShard(t *testing.T, s *Store, account uuid.UUID) int64 {
+	t.Helper()
+	var low int64
+	if err := s.pool.QueryRow(t.Context(), `SELECT least((SELECT balance FROM accounts WHERE id = $1),
+		coalesce((SELECT min(balance) FROM account_shards WHERE account_id = $1), 0))`, account).Scan(&low); err != nil {
+		t.Fatal(err)
+	}
+	return low
+}
+
+// TestPaymentsIntoASplitAccountSpreadOverItsShards: money in goes to one
+// shard, picked at random, so payments to a busy account don't all queue
+// for one row; its balance is the sum.
+func TestPaymentsIntoASplitAccountSpreadOverItsShards(t *testing.T) {
+	s := newTestStore(t)
+	fund(t, s, alice, 1000)
+	split(t, s, bob, 4)
+	for i := range 40 {
+		if _, _, err := postJournal(s, t.Context(), transfer(fmt.Sprintf("t%d", i), alice, bob, 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var used int
+	if err := s.pool.QueryRow(t.Context(), `SELECT count(DISTINCT shard) FROM entries WHERE account_id = $1`, bob).Scan(&used); err != nil {
+		t.Fatal(err)
+	}
+	if used < 3 { // 40 payments over 4 shards: fewer than 3 is next to impossible
+		t.Errorf("40 payments used %d of bob's 4 shards, want them spread", used)
+	}
+	wantBalance(t, s, bob, gbp(400))
+}
+
+// TestMoneyOutOfASplitAccountTakesFromEveryShard: it's checked against the
+// whole balance and taken from the shards in turn, none going negative, and
+// the journal still shows one entry per account.
+func TestMoneyOutOfASplitAccountTakesFromEveryShard(t *testing.T) {
+	s := newTestStore(t)
+	fund(t, s, alice, 1000)
+	split(t, s, bob, 4)
+	for i := range 40 {
+		if _, _, err := postJournal(s, t.Context(), transfer(fmt.Sprintf("t%d", i), alice, bob, 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, err := postJournal(s, t.Context(), transfer("too-much", bob, alice, 401))
+	wantCode(t, err, "precondition_failed.insufficient_funds")
+
+	j, _, err := postJournal(s, t.Context(), transfer("out", bob, alice, 350))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBalance(t, s, bob, gbp(50))
+	if low := minShard(t, s, bob); low < 0 {
+		t.Errorf("a shard of bob's holds %d, want none negative", low)
+	}
+	got, err := s.Journal(t.Context(), j.ID)
+	if err != nil || len(got.Entries) != 2 || got.Entries[0].Amount.Amount()+got.Entries[1].Amount.Amount() != 0 {
+		t.Errorf("journal = %+v, %v; want one entry per account, adding up to zero", got, err)
+	}
+}
+
+// TestAPodThatHasntSeenASplitIsOnlyCautious: until a pod rereads which
+// accounts are split, it treats one as a single row. Money out then sees
+// shard 0 alone, so it may refuse what the whole balance allows, but never
+// allows more.
+func TestAPodThatHasntSeenASplitIsOnlyCautious(t *testing.T) {
+	s := newTestStore(t)
+	fund(t, s, alice, 1000)
+	split(t, s, bob, 2)
+	s.pickShard = func(int16) int16 { return 1 } // every payment into shard 1
+	if _, _, err := postJournal(s, t.Context(), transfer("in", alice, bob, 100)); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.split, s.splitReadAt = map[uuid.UUID]int16{}, time.Now() // a pod that hasn't reread yet
+	s.mu.Unlock()
+	_, _, err := postJournal(s, t.Context(), transfer("out-1", bob, alice, 10))
+	wantCode(t, err, "precondition_failed.insufficient_funds")
+
+	s.mu.Lock()
+	s.split = nil // reread
+	s.mu.Unlock()
+	if _, _, err := postJournal(s, t.Context(), transfer("out-2", bob, alice, 10)); err != nil {
+		t.Errorf("once it has reread: %v, want it posted", err)
+	}
+	wantBalance(t, s, bob, gbp(90))
+}
+
+// TestConcurrentMoneyInAndOutOfASplitAccount: payments into bob (one shard
+// each) race money out of bob (every shard) and each other; all post or are
+// refused for funds, none deadlock, and no shard goes negative.
+func TestConcurrentMoneyInAndOutOfASplitAccount(t *testing.T) {
+	s := newTestStore(t)
+	fund(t, s, alice, 10_000)
+	split(t, s, bob, 4)
+	errs := runConcurrently(60, func(i int) error {
+		key := fmt.Sprintf("p%d", i)
+		req := transfer(key, alice, bob, 20)
+		if i%3 == 0 {
+			req = transfer(key, bob, alice, 30)
+		}
+		_, _, err := postJournal(s, t.Context(), req)
+		if hasCode(err, "precondition_failed.insufficient_funds") {
+			return nil // bob had too little at that moment
+		}
+		return err
+	})
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("want every post posted or refused for funds: %v", err)
+	}
+	if low := minShard(t, s, bob); low < 0 {
+		t.Errorf("a shard of bob's holds %d, want none negative", low)
+	}
+}
+
+// TestACustomersShardCantGoNegative: the database's backstop, as
+// customer_balance_not_negative is for an account's own row.
+func TestACustomersShardCantGoNegative(t *testing.T) {
 	s := newTestStore(t)
 	fund(t, s, alice, 100)
-	_, err := s.pool.Exec(t.Context(), `UPDATE accounts SET shards = 2 WHERE id = $1`, alice)
-	if err == nil || !strings.Contains(err.Error(), "only_funding_accounts_split") {
-		t.Errorf("splitting a customer account: err = %v, want only_funding_accounts_split to refuse it", err)
+	split(t, s, alice, 2)
+	_, err := s.pool.Exec(t.Context(), `UPDATE account_shards SET balance = -1 WHERE account_id = $1`, alice)
+	if err == nil || !strings.Contains(err.Error(), "customer_shard_not_negative") {
+		t.Errorf("a negative customer shard: err = %v, want customer_shard_not_negative to refuse it", err)
 	}
 }
 

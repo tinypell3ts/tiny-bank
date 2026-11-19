@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -27,10 +28,15 @@ import (
 // from strings, so input can't change what a query does (SQL injection).
 type Store struct {
 	pool *pgxpool.Pool
-	// fundingShards is how many shards each funding account has, read the
-	// first time a post needs it: shard counts only change in a migration
-	// (see 00004_shard_accounts.sql for what that means for one).
-	fundingShards sync.Map // uuid.UUID to int16
+	// split is the accounts split into more than one shard, and how many:
+	// read from the database at most every splitRefresh, so a post needn't
+	// ask. A pod that hasn't refreshed yet treats a newly split account as
+	// one row, which is safe: money in goes to shard 0, and money out sees
+	// only shard 0's balance, so it can refuse what it might have allowed,
+	// never the other way round.
+	mu          sync.Mutex
+	split       map[uuid.UUID]int16
+	splitReadAt time.Time
 	// pickShard picks which of n shards a post moves; randomShard, unless a
 	// test needs to choose.
 	pickShard func(n int16) int16
@@ -213,30 +219,20 @@ func (s *Store) insertJournal(ctx context.Context, tx pgx.Tx, req NewJournal) (J
 		return Journal{}, err
 	}
 
-	var whole, sharded writes
-	amounts := make([]int64, len(req.Entries))
-	ids := make([]uuid.UUID, len(req.Entries))
-	shards := make([]int16, len(req.Entries))
+	var whole, sharded writes // new balances, for accounts and account_shards rows
+	var moved writes          // entries, one per shard moved
 	for i, e := range req.Entries {
-		b := slots[i].Balance
-		if b.Amount.Currency() != e.Amount.Currency() {
-			return Journal{}, errWrongCurrency(e.AccountID, b.Amount.Currency())
-		}
-		sum, err := b.Amount.Add(e.Amount)
+		changes, err := move(e, slots[i])
 		if err != nil {
-			// The currencies match, so this is an overflow. Entries are capped
-			// at money.MaxAmount, so a balance needs millions of huge journals to get
-			// here: a fault, not one caller's mistake.
-			return Journal{}, fmt.Errorf("account %s: %w", e.AccountID, err)
+			return Journal{}, err
 		}
-		if b.Kind == KindCustomer && sum.Amount() < 0 {
-			return Journal{}, errInsufficientFunds(e.AccountID)
-		}
-		ids[i], amounts[i], shards[i] = e.AccountID, e.Amount.Amount(), slots[i].Shard
-		if slots[i].Shard == 0 {
-			whole.add(e.AccountID, 0, sum.Amount())
-		} else {
-			sharded.add(e.AccountID, slots[i].Shard, sum.Amount())
+		for _, c := range changes {
+			moved.add(e.AccountID, c.Shard, c.amount)
+			if c.Shard == 0 {
+				whole.add(e.AccountID, 0, c.after)
+			} else {
+				sharded.add(e.AccountID, c.Shard, c.after)
+			}
 		}
 	}
 
@@ -250,11 +246,58 @@ func (s *Store) insertJournal(ctx context.Context, tx pgx.Tx, req NewJournal) (J
 		WHERE s.account_id = v.id AND s.shard = v.shard`, sharded.ids, sharded.shards, sharded.balances)
 	batch.Queue(`INSERT INTO entries (journal_id, account_id, shard, amount)
 		SELECT $1, v.id, v.shard, v.amount FROM unnest($2::uuid[], $3::smallint[], $4::bigint[]) AS v (id, shard, amount)`,
-		j.ID, ids, shards, amounts)
+		j.ID, moved.ids, moved.shards, moved.balances)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return Journal{}, fmt.Errorf("write journal %s: %w", j.ID, err)
 	}
 	return j, nil
+}
+
+// change is what one entry does to one shard: amount moved, and the
+// shard's balance after it.
+type change struct {
+	Shard  int16
+	amount int64
+	after  int64
+}
+
+// move works out what entry e does to the shards locked for it (slots): one
+// shard, or, for money out of a split customer account, every shard, taken
+// from in order until the amount is covered, so no shard goes negative.
+func move(e Entry, slots []slot) ([]change, error) {
+	total := money.New(0, e.Amount.Currency())
+	for _, sl := range slots {
+		if sl.Amount.Currency() != e.Amount.Currency() {
+			return nil, errWrongCurrency(e.AccountID, sl.Amount.Currency())
+		}
+		var err error
+		if total, err = total.Add(sl.Amount); err != nil {
+			return nil, fmt.Errorf("account %s: %w", e.AccountID, err)
+		}
+	}
+	after, err := total.Add(e.Amount)
+	if err != nil {
+		// The currencies match, so this is an overflow. Entries are capped
+		// at money.MaxAmount, so a balance needs millions of huge journals to get
+		// here: a fault, not one caller's mistake.
+		return nil, fmt.Errorf("account %s: %w", e.AccountID, err)
+	}
+	if slots[0].Kind == KindCustomer && after.Amount() < 0 {
+		return nil, errInsufficientFunds(e.AccountID)
+	}
+	if len(slots) == 1 {
+		return []change{{slots[0].Shard, e.Amount.Amount(), after.Amount()}}, nil
+	}
+	var changes []change
+	owed := -e.Amount.Amount() // money out: take it from the shards in turn
+	for _, sl := range slots {
+		take := min(sl.Amount.Amount(), owed)
+		if take > 0 {
+			changes = append(changes, change{sl.Shard, -take, sl.Amount.Amount() - take})
+			owed -= take
+		}
+	}
+	return changes, nil
 }
 
 // writes are new balances for one table's rows, as unnest's arrays.
@@ -279,18 +322,37 @@ type shardKeys struct {
 	shards []int16
 }
 
-// fundingShardsOf returns how many shards funding account id has, reading
-// it once and keeping it.
-func (s *Store) fundingShardsOf(ctx context.Context, tx pgx.Tx, id uuid.UUID) (int16, error) {
-	if n, ok := s.fundingShards.Load(id); ok {
-		return n.(int16), nil
+// splitRefresh is how often a pod rereads which accounts are split.
+const splitRefresh = 10 * time.Second
+
+// splitAccounts returns the accounts split into shards, rereading them if
+// they're older than splitRefresh.
+func (s *Store) splitAccounts(ctx context.Context, q querier) (map[uuid.UUID]int16, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.split != nil && time.Since(s.splitReadAt) < splitRefresh {
+		return s.split, nil
 	}
-	var n int16
-	if err := tx.QueryRow(ctx, `SELECT shards FROM accounts WHERE id = $1`, id).Scan(&n); err != nil {
-		return 0, fmt.Errorf("read shards of funding account %s: %w", id, err)
+	rows, err := q.Query(ctx, `SELECT id, shards FROM accounts WHERE shards > 1`)
+	if err != nil {
+		return nil, fmt.Errorf("read split accounts: %w", err)
 	}
-	s.fundingShards.Store(id, n)
-	return n, nil
+	split := map[uuid.UUID]int16{}
+	for rows.Next() {
+		var id uuid.UUID
+		var n int16
+		if err := rows.Scan(&id, &n); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("read split accounts: %w", err)
+		}
+		split[id] = n
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read split accounts: %w", err)
+	}
+	s.split, s.splitReadAt = split, time.Now()
+	return split, nil
 }
 
 // lockAccounts locks the shard of each account entries touch, creating a
@@ -311,32 +373,34 @@ func (s *Store) fundingShardsOf(ctx context.Context, tx pgx.Tx, id uuid.UUID) (i
 // account_shards rows by account and shard, so two posts that share rows
 // always take their locks in the same order and can't deadlock: one waits
 // for the other instead.
-func (s *Store) lockAccounts(ctx context.Context, tx pgx.Tx, entries []Entry) ([]slot, error) {
-	ids := make([]uuid.UUID, 0, len(entries))
-	shardsOf := map[uuid.UUID]int16{}
-	for _, e := range entries {
-		if !funding.Is(e.AccountID) {
-			ids = append(ids, e.AccountID) // a customer: one shard (checked when it's locked)
-			continue
-		}
-		n, err := s.fundingShardsOf(ctx, tx, e.AccountID)
-		if err != nil {
-			return nil, err
-		}
-		shardsOf[e.AccountID] = n
+func (s *Store) lockAccounts(ctx context.Context, tx pgx.Tx, entries []Entry) ([][]slot, error) {
+	split, err := s.splitAccounts(ctx, tx)
+	if err != nil {
+		return nil, err
 	}
-
+	var customers []uuid.UUID // rows to create if new
+	var whole []uuid.UUID     // accounts rows to lock
+	var picks shardKeys       // account_shards rows to lock, one picked per account
+	var all []uuid.UUID       // accounts whose every account_shards row to lock
 	picked := make([]int16, len(entries))
-	var whole []uuid.UUID // accounts rows to lock
-	var split shardKeys   // account_shards rows to lock
+	everyShard := make([]bool, len(entries))
 	for i, e := range entries {
-		if n := shardsOf[e.AccountID]; n > 1 {
-			picked[i] = s.pickShard(n)
+		if !funding.Is(e.AccountID) {
+			customers = append(customers, e.AccountID)
 		}
-		if picked[i] == 0 {
+		n := split[e.AccountID]
+		switch {
+		case n <= 1: // one row
 			whole = append(whole, e.AccountID)
-		} else {
-			split.ids, split.shards = append(split.ids, e.AccountID), append(split.shards, picked[i])
+		case funding.Is(e.AccountID) || e.Amount.Amount() > 0: // no balance to check: one shard will do
+			if picked[i] = s.pickShard(n); picked[i] == 0 {
+				whole = append(whole, e.AccountID)
+			} else {
+				picks.ids, picks.shards = append(picks.ids, e.AccountID), append(picks.shards, picked[i])
+			}
+		default: // money out of a split customer account: its whole balance, every shard
+			everyShard[i] = true
+			whole, all = append(whole, e.AccountID), append(all, e.AccountID)
 		}
 	}
 
@@ -345,7 +409,7 @@ func (s *Store) lockAccounts(ctx context.Context, tx pgx.Tx, entries []Entry) ([
 	batch := &pgx.Batch{}
 	batch.Queue(`INSERT INTO accounts (id, kind, currency)
 		SELECT id, 'customer', $2 FROM unnest($1::uuid[]) AS id ORDER BY id
-		ON CONFLICT (id) DO NOTHING`, ids, entries[0].Amount.Currency().Code())
+		ON CONFLICT (id) DO NOTHING`, customers, entries[0].Amount.Currency().Code())
 	// FOR NO KEY UPDATE, not FOR UPDATE: it keeps every other post off these
 	// rows just the same, but doesn't block the foreign-key check another
 	// post's entries make against them. With FOR UPDATE, a deposit holding
@@ -358,7 +422,8 @@ func (s *Store) lockAccounts(ctx context.Context, tx pgx.Tx, entries []Entry) ([
 	batch.Queue(`SELECT s.account_id AS id, a.kind, a.currency, s.balance, s.shard
 		FROM account_shards s JOIN accounts a ON a.id = s.account_id
 		WHERE (s.account_id, s.shard) IN (SELECT v.id, v.shard FROM unnest($1::uuid[], $2::smallint[]) AS v (id, shard))
-		ORDER BY s.account_id, s.shard FOR NO KEY UPDATE OF s`, split.ids, split.shards)
+		   OR s.account_id = ANY($3)
+		ORDER BY s.account_id, s.shard FOR NO KEY UPDATE OF s`, picks.ids, picks.shards, all)
 	results := tx.SendBatch(ctx, batch)
 	defer func() { _ = results.Close() }() // any error was already returned by Exec or Query
 	if _, err := results.Exec(); err != nil {
@@ -379,13 +444,23 @@ func (s *Store) lockAccounts(ctx context.Context, tx pgx.Tx, entries []Entry) ([
 		}
 	}
 
-	slots := make([]slot, len(entries))
+	slots := make([][]slot, len(entries))
 	for i, e := range entries {
+		if everyShard[i] { // its own row, then its shards in order
+			for shard := int16(0); ; shard++ {
+				sl, ok := locked[slotKey{e.AccountID, shard}]
+				if !ok {
+					break
+				}
+				slots[i] = append(slots[i], sl)
+			}
+			continue
+		}
 		sl, ok := locked[slotKey{e.AccountID, picked[i]}]
 		if !ok { // the insert above creates every missing row, so this is a fault
 			return nil, fmt.Errorf("lock accounts: no shard %d of account %s (were its shards reduced without restarting this pod?)", picked[i], e.AccountID)
 		}
-		slots[i] = sl
+		slots[i] = []slot{sl}
 	}
 	return slots, nil
 }
@@ -486,8 +561,11 @@ func journal(ctx context.Context, q querier, id uuid.UUID) (Journal, error) {
 	}
 
 	// Postgres orders uuids byte by byte, like uuid.UUID.Compare, so this is
-	// the order Validate sorted them into.
-	rows, err := q.Query(ctx, `SELECT account_id, amount FROM entries WHERE journal_id = $1 ORDER BY account_id`, id)
+	// the order Validate sorted them into. Money out of a split account can be
+	// several rows, one per shard it came from; the journal's entry is their
+	// sum, as it was posted.
+	rows, err := q.Query(ctx, `SELECT account_id, sum(amount)::bigint FROM entries WHERE journal_id = $1
+		GROUP BY account_id ORDER BY account_id`, id)
 	if err != nil {
 		return Journal{}, fmt.Errorf("get journal %s entries: %w", id, err)
 	}
