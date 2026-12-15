@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -34,6 +35,9 @@ func TestValidate(t *testing.T) {
 		"rate not a number":                     func(c *config) { c.rate = math.NaN() },
 		"rate infinite":                         func(c *config) { c.rate = math.Inf(1) },
 		"an unknown hot mode":                   func(c *config) { c.hot = "everything" },
+		"shards without -hot into":              func(c *config) { c.shards = 4 },
+		"one shard":                             func(c *config) { c.hot, c.shards = hotInto, 1 },
+		"too many shards":                       func(c *config) { c.hot, c.shards = hotInto, 65 },
 	}
 	for _, hot := range []string{hotInto, hotDeposits} {
 		c := good
@@ -179,6 +183,7 @@ func TestPercentile(t *testing.T) {
 // it has seen.
 type fakeServices struct {
 	mu       sync.Mutex
+	splits   []string // each POST .../shards: path and body
 	accounts int
 	keys     map[string]bool
 	posted   int
@@ -197,6 +202,14 @@ func (f *fakeServices) start(t *testing.T) (accountURL, ledgerURL string) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": id})
 	}))
 	led := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/shards") {
+			body, _ := io.ReadAll(r.Body) // a test fake: a short read only fails the check below
+			f.mu.Lock()
+			f.splits = append(f.splits, r.URL.Path+" "+strings.TrimSpace(string(body)))
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		var j journal
 		if err := json.NewDecoder(r.Body).Decode(&j); err != nil || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -366,5 +379,21 @@ func TestClientReusesConnections(t *testing.T) {
 	}
 	if n := dialled.Load(); n > maxInFlight+1 {
 		t.Errorf("%d requests opened %d connections; want at most %d, reused", 5*maxInFlight, n, maxInFlight+1)
+	}
+}
+
+// TestRunSplitsTheHotAccountFirst: -shards with -hot into splits the account
+// every transfer goes into, once, before posting.
+func TestRunSplitsTheHotAccountFirst(t *testing.T) {
+	f := &fakeServices{}
+	accountURL, ledgerURL := f.start(t)
+	cfg := config{rate: 50, duration: 100 * time.Millisecond, accounts: 3, fund: 100_000, maxAmount: 100,
+		maxInFlight: 5, hot: hotInto, shards: 8, accountURL: accountURL, ledgerURL: ledgerURL}
+	if err := run(t.Context(), cfg, http.DefaultClient, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	want := `/accounts/a0000000-0000-4000-8000-000000000001/shards {"shards":8}`
+	if len(f.splits) != 1 || f.splits[0] != want {
+		t.Errorf("splits = %q, want one: %s", f.splits, want)
 	}
 }
