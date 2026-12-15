@@ -93,7 +93,7 @@ func main() {
 	flag.Int64Var(&cfg.maxAmount, "max-amount", 10_000, "the largest transfer, in pence (10000 is £100)")
 	flag.Float64Var(&cfg.retryShare, "retries", 0.1, "share of requests that resend an earlier one, from 0 to 1")
 	flag.IntVar(&cfg.maxInFlight, "max-in-flight", 100, "requests allowed at once; more are counted as skipped")
-	flag.IntVar(&cfg.shards, "shards", 0, "with -hot into, split the account every transfer goes into into this many shards first (2 to 64)")
+	flag.IntVar(&cfg.shards, "shards", 0, "with -hot into, first split the account that receives every transfer into this many shards (at least 2; the ledger sets the most)")
 	flag.StringVar(&cfg.hot, "hot", "", `make one account take part in every journal: "into" (every transfer into the first account) or "deposits" (every journal a deposit from the funding account)`)
 	flag.StringVar(&cfg.accountURL, "account-url", "http://localhost:8081", "the account service")
 	flag.StringVar(&cfg.ledgerURL, "ledger-url", "http://localhost:8082", "the ledger")
@@ -140,8 +140,8 @@ func (c config) validate() error {
 		return errors.New("-max-in-flight must be at least 1")
 	case c.hot != "" && c.hot != hotInto && c.hot != hotDeposits:
 		return fmt.Errorf("-hot must be %q or %q", hotInto, hotDeposits)
-	case c.shards != 0 && (c.hot != hotInto || c.shards < 2 || c.shards > 64):
-		return errors.New("-shards must be from 2 to 64, with -hot into")
+	case c.shards != 0 && (c.hot != hotInto || c.shards < 2):
+		return errors.New("-shards must be at least 2, with -hot into (the ledger refuses more than it allows)")
 	}
 	return nil
 }

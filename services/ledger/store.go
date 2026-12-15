@@ -37,7 +37,8 @@ type Store struct {
 	mu          sync.Mutex
 	split       map[uuid.UUID]int16
 	splitReadAt time.Time
-	refreshing  bool // a post is rereading split now
+	refreshing  bool   // a post is rereading split now
+	splits      uint64 // splits made on this pod, so a reread begun before one is dropped
 	// pickShard picks which of n shards a post moves; randomShard, unless a
 	// test needs to choose.
 	pickShard func(n int16) int16
@@ -336,6 +337,7 @@ func (s *Store) splitAccounts(ctx context.Context, q querier) (map[uuid.UUID]int
 		return split, nil // fresh, or another post is rereading it: this one will do meanwhile
 	}
 	s.refreshing = true
+	splits := s.splits
 	s.mu.Unlock()
 
 	// Read outside the lock, so other posts carry on with the last set
@@ -343,7 +345,9 @@ func (s *Store) splitAccounts(ctx context.Context, q querier) (map[uuid.UUID]int
 	read, err := readSplitAccounts(ctx, q)
 	s.mu.Lock()
 	s.refreshing = false
-	if err == nil {
+	// Keep it only if no split happened on this pod while it was read: one
+	// that did may be missing from it, and the next post rereads instead.
+	if err == nil && s.splits == splits {
 		s.split, s.splitReadAt = read, time.Now()
 	}
 	s.mu.Unlock()
@@ -703,7 +707,8 @@ func (s *Store) Split(ctx context.Context, id uuid.UUID, n int32) (int32, error)
 		return 0, fmt.Errorf("split account %s: %w", id, err)
 	}
 	s.mu.Lock()
-	s.split = nil // reread on this pod's next post
+	s.split = nil // reread on this pod's next post, and drop any reread already under way
+	s.splits++
 	s.mu.Unlock()
 	return has, nil
 }

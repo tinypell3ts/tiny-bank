@@ -37,7 +37,6 @@ func TestValidate(t *testing.T) {
 		"an unknown hot mode":                   func(c *config) { c.hot = "everything" },
 		"shards without -hot into":              func(c *config) { c.shards = 4 },
 		"one shard":                             func(c *config) { c.hot, c.shards = hotInto, 1 },
-		"too many shards":                       func(c *config) { c.hot, c.shards = hotInto, 65 },
 	}
 	for _, hot := range []string{hotInto, hotDeposits} {
 		c := good

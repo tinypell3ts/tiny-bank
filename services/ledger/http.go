@@ -41,9 +41,10 @@ type Ledger interface {
 // code and message reach the caller), and logs and hides anything internal.
 //
 // There is no authentication yet: any caller can move money between any open
-// accounts (Service.Post checks each one with the account service). The
-// service must stay internal (ClusterIP, no Ingress).
-// TODO(phase-12): only the transaction service may post.
+// accounts (Service.Post checks each one with the account service), and split
+// any account into shards, which can't be undone, only added to. The service
+// must stay internal (ClusterIP, no Ingress). Until there's sign-in, only the
+// transaction service should post.
 func RegisterRoutes(router *typhon.Router, ledger Ledger) {
 	h := handler{ledger: ledger}
 	router.POST("/journals", h.post)

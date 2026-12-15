@@ -659,6 +659,45 @@ func TestSplitAddsShardsOnly(t *testing.T) {
 	wantBalance(t, s, bob, gbp(500))
 }
 
+// splitDuringRead is the pool, but splits account into shards just after a
+// query has started, as a split on the same pod might commit while a reread
+// of the split set is under way.
+type splitDuringRead struct {
+	s       *Store
+	t       *testing.T
+	account uuid.UUID
+}
+
+func (q splitDuringRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return q.s.pool.QueryRow(ctx, sql, args...)
+}
+
+func (q splitDuringRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	rows, err := q.s.pool.Query(ctx, sql, args...) // its snapshot is taken now, before the split
+	if _, splitErr := q.s.Split(ctx, q.account, 4); splitErr != nil {
+		q.t.Fatal(splitErr)
+	}
+	return rows, err
+}
+
+// TestASplitIsntUndoneByARereadUnderWay: a reread that began before a split
+// on this pod is dropped, so the pod uses the new shards at once rather than
+// keep the older set for another splitRefresh.
+func TestASplitIsntUndoneByARereadUnderWay(t *testing.T) {
+	s := newTestStore(t)
+	fund(t, s, bob, 100)
+	s.mu.Lock()
+	s.splitReadAt = time.Time{} // stale, so the next post rereads it
+	s.mu.Unlock()
+	if _, err := s.splitAccounts(t.Context(), splitDuringRead{s, t, bob}); err != nil {
+		t.Fatal(err)
+	}
+	split, err := s.splitAccounts(t.Context(), s.pool)
+	if err != nil || split[bob] != 4 {
+		t.Errorf("after the split, this pod's set says bob has %d shards (%v), want 4", split[bob], err)
+	}
+}
+
 // TestACustomersShardCantGoNegative: the database's backstop, as
 // customer_balance_not_negative is for an account's own row.
 func TestACustomersShardCantGoNegative(t *testing.T) {
