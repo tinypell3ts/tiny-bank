@@ -84,10 +84,11 @@ Current:
 ├── cmd/account/         # account service binary: its migrations and routes, run by db.Run
 ├── cmd/ledger/          # ledger service binary: its migrations and routes, run by db.Run
 ├── cmd/transaction/     # transaction service binary: its migrations and routes, run by db.Run
+├── cmd/notification/    # notification service binary: its migrations and routes (the feed API), run by db.Run
 ├── services/account/    # account service code: domain, Postgres store, HTTP API, migrations/*.sql
 ├── services/ledger/     # ledger service code: double-entry journals, balances under row locks, idempotency keys, migrations/*.sql
 ├── services/transaction/ # transaction service code: transfers and deposits as a state machine (pending, then completed or failed), retried by a background finisher, migrations/*.sql
-├── services/notification/ # notification service code: each account's feed, built from the transaction service's events (an inbox skips a repeat), migrations/*.sql
+├── services/notification/ # notification service code: each account's feed, built from the transaction service's events (an inbox skips a repeat), its HTTP API, migrations/*.sql
 ├── pkg/kit/             # every service's foundation: Main, config, JSON logger, Serve (graceful shutdown), Handler (Typhon router + shared filters + probes), Decode/Respond (protobuf as JSON), Secret
 │   └── kittest/         # Conformance: the checks every service's handler must pass (health, request IDs, errors, metrics, tracing); ConformanceOf runs them on a service's routes; Start runs a service for integration tests; RecordSpans keeps a test's spans in memory
 ├── pkg/obs/             # shared observability: Prometheus registry, /metrics handler, HTTP RED metrics (Track), tracing setup (StartTracing: OTLP/HTTP when OTEL_EXPORTER_OTLP_ENDPOINT is set)
