@@ -70,8 +70,8 @@ var errAlreadyPosted = errors.New("idempotency key already used")
 //
 // Two posts that share an account run one after the other: each locks the
 // account rows it touches (SELECT ... FOR NO KEY UPDATE) until it commits. A
-// split account (the funding accounts) has several rows, and a post locks
-// only the one it picks, so posts to it run side by side. Every post locks
+// split account has several rows, and money in locks only the one it picks,
+// so payments into it run side by side. Every post locks
 // in one order (lockAccounts), so two posts can't each hold a row the other
 // needs and wait for ever (a deadlock).
 func (s *Store) postValid(ctx context.Context, req NewJournal) (Journal, bool, error) {
@@ -383,14 +383,13 @@ func readSplitAccounts(ctx context.Context, q querier) (map[uuid.UUID]int16, err
 // balances in the same order as entries.
 //
 // An account with one shard (most) is its row in accounts, as it always
-// was. An account split into shards (the funding accounts) gets a shard
-// picked at random for each post, so posts to it spread over its rows
-// instead of all queueing for one. Only the shard picked is locked: a split
-// account must never need all of them, so only accounts without a balance
-// to check (funding accounts) may be split, which the database enforces
-// (only_funding_accounts_split). A funding account's shard count is read
-// once and kept; a customer account has one. Creating, locking and reading
-// the rows all go in one round trip.
+// was. For an account split into shards, money in (and any entry on a
+// funding account, which has no balance to check) locks one shard picked at
+// random, so payments into it spread over its rows instead of all queueing
+// for one. Money out of a split customer account locks every shard, as it
+// needs the whole balance. Which accounts are split comes from
+// splitAccounts. Creating, locking and reading the rows all go in one round
+// trip.
 //
 // Every post locks in the same order, accounts rows by ID and then
 // account_shards rows by account and shard, so two posts that share rows
