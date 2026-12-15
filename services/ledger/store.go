@@ -37,6 +37,7 @@ type Store struct {
 	mu          sync.Mutex
 	split       map[uuid.UUID]int16
 	splitReadAt time.Time
+	refreshing  bool // a post is rereading split now
 	// pickShard picks which of n shards a post moves; randomShard, unless a
 	// test needs to choose.
 	pickShard func(n int16) int16
@@ -329,29 +330,47 @@ const splitRefresh = 10 * time.Second
 // they're older than splitRefresh.
 func (s *Store) splitAccounts(ctx context.Context, q querier) (map[uuid.UUID]int16, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.split != nil && time.Since(s.splitReadAt) < splitRefresh {
-		return s.split, nil
+	split := s.split
+	if split != nil && (s.refreshing || time.Since(s.splitReadAt) < splitRefresh) {
+		s.mu.Unlock()
+		return split, nil // fresh, or another post is rereading it: this one will do meanwhile
 	}
+	s.refreshing = true
+	s.mu.Unlock()
+
+	// Read outside the lock, so other posts carry on with the last set
+	// meanwhile (and the first posts, with no set yet, each read their own).
+	read, err := readSplitAccounts(ctx, q)
+	s.mu.Lock()
+	s.refreshing = false
+	if err == nil {
+		s.split, s.splitReadAt = read, time.Now()
+	}
+	s.mu.Unlock()
+	return read, err
+}
+
+// readSplitAccounts reads the accounts split into shards, through the
+// partial index accounts_split, so it stays quick however many accounts
+// there are.
+func readSplitAccounts(ctx context.Context, q querier) (map[uuid.UUID]int16, error) {
 	rows, err := q.Query(ctx, `SELECT id, shards FROM accounts WHERE shards > 1`)
 	if err != nil {
 		return nil, fmt.Errorf("read split accounts: %w", err)
 	}
+	defer rows.Close()
 	split := map[uuid.UUID]int16{}
 	for rows.Next() {
 		var id uuid.UUID
 		var n int16
 		if err := rows.Scan(&id, &n); err != nil {
-			rows.Close()
 			return nil, fmt.Errorf("read split accounts: %w", err)
 		}
 		split[id] = n
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read split accounts: %w", err)
 	}
-	s.split, s.splitReadAt = split, time.Now()
 	return split, nil
 }
 

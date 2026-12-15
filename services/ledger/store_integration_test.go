@@ -562,17 +562,26 @@ func TestAPodThatHasntSeenASplitIsOnlyCautious(t *testing.T) {
 }
 
 // TestConcurrentMoneyInAndOutOfASplitAccount: payments into bob (one shard
-// each) race money out of bob (every shard) and each other; all post or are
-// refused for funds, none deadlock, and no shard goes negative.
+// each) race money out of bob (every shard) and each other. Each request has
+// its own counterpart account, so nothing else queues them: they meet at
+// bob's shards. All post or are refused for funds, none deadlock, and no
+// shard goes negative.
 func TestConcurrentMoneyInAndOutOfASplitAccount(t *testing.T) {
 	s := newTestStore(t)
-	fund(t, s, alice, 10_000)
 	split(t, s, bob, 4)
-	errs := runConcurrently(60, func(i int) error {
+	const n = 60
+	others := make([]uuid.UUID, n)
+	for i := range others {
+		others[i] = uuid.New()
+		if i%3 != 0 { // payers need money
+			fund(t, s, others[i], 100)
+		}
+	}
+	errs := runConcurrently(n, func(i int) error {
 		key := fmt.Sprintf("p%d", i)
-		req := transfer(key, alice, bob, 20)
+		req := transfer(key, others[i], bob, 20)
 		if i%3 == 0 {
-			req = transfer(key, bob, alice, 30)
+			req = transfer(key, bob, others[i], 30)
 		}
 		_, _, err := postJournal(s, t.Context(), req)
 		if hasCode(err, "precondition_failed.insufficient_funds") {
@@ -585,6 +594,29 @@ func TestConcurrentMoneyInAndOutOfASplitAccount(t *testing.T) {
 	}
 	if low := minShard(t, s, bob); low < 0 {
 		t.Errorf("a shard of bob's holds %d, want none negative", low)
+	}
+}
+
+// failingQuerier fails every query, to show a caller didn't make one.
+type failingQuerier struct{}
+
+func (failingQuerier) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
+func (failingQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("queried")
+}
+
+// TestARefreshDoesntHoldUpOtherPosts: while one post rereads which accounts
+// are split, the others carry on with the last set, without waiting or
+// querying.
+func TestARefreshDoesntHoldUpOtherPosts(t *testing.T) {
+	s := newTestStore(t)
+	last := map[uuid.UUID]int16{bob: 4}
+	s.mu.Lock()
+	s.split, s.splitReadAt, s.refreshing = last, time.Now().Add(-time.Hour), true
+	s.mu.Unlock()
+	got, err := s.splitAccounts(t.Context(), failingQuerier{})
+	if err != nil || got[bob] != 4 {
+		t.Errorf("splitAccounts = %v, %v; want the last set, without a query", got, err)
 	}
 }
 
