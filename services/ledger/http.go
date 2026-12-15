@@ -21,6 +21,7 @@ type Ledger interface {
 	Post(ctx context.Context, req NewJournal) (Journal, bool, error)
 	Journal(ctx context.Context, id uuid.UUID) (Journal, error)
 	Balance(ctx context.Context, id uuid.UUID) (Balance, error)
+	Split(ctx context.Context, id uuid.UUID, shards int32) (int32, error)
 	// CountRefusal counts a post the handler refused before it reached Post
 	// (a body that isn't valid JSON, an unsupported currency, a malformed
 	// account ID), so the metrics see every refusal, not only Post's.
@@ -34,19 +35,22 @@ type Ledger interface {
 //	POST /journals              PostJournalRequest -> Journal: move money
 //	GET  /journals/:id          Journal: look one up
 //	GET  /accounts/:id/balance  Balance: how much an account holds
+//	POST /accounts/:id/shards   SplitAccountRequest -> AccountShards: split a busy account
 //
 // Handlers return terrors. kit.Handler turns them into responses (a terror's
 // code and message reach the caller), and logs and hides anything internal.
 //
 // There is no authentication yet: any caller can move money between any open
-// accounts (Service.Post checks each one with the account service). The
-// service must stay internal (ClusterIP, no Ingress).
-// TODO(phase-12): only the transaction service may post.
+// accounts (Service.Post checks each one with the account service), and split
+// any account into shards, which can't be undone, only added to. The service
+// must stay internal (ClusterIP, no Ingress). Until there's sign-in, only the
+// transaction service should post.
 func RegisterRoutes(router *typhon.Router, ledger Ledger) {
 	h := handler{ledger: ledger}
 	router.POST("/journals", h.post)
 	router.GET("/journals/:id", h.journal)
 	router.GET("/accounts/:id/balance", h.balance)
+	router.POST("/accounts/:id/shards", h.split)
 }
 
 type handler struct {
@@ -121,6 +125,22 @@ func (h handler) balance(req typhon.Request) typhon.Response {
 		Currency:  b.Amount.Currency().Code(),
 		Amount:    b.Amount.Amount(),
 	}, http.StatusOK)
+}
+
+func (h handler) split(req typhon.Request) typhon.Response {
+	id, ok := kit.ParseUUID(typhon.RouterForRequest(req).Params(req)["id"])
+	if !ok {
+		return typhon.Response{Error: errAccountNotFound()}
+	}
+	var body ledgerv1.SplitAccountRequest
+	if err := kit.Decode(req, &body); err != nil {
+		return typhon.Response{Error: err}
+	}
+	n, err := h.ledger.Split(req.Context, id, body.GetShards())
+	if err != nil {
+		return typhon.Response{Error: err}
+	}
+	return kit.Respond(req, &ledgerv1.AccountShards{AccountId: id.String(), Shards: n}, http.StatusOK)
 }
 
 // journalToProto is how a journal looks in responses (proto/ledger/v1).

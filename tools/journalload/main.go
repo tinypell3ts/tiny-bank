@@ -18,6 +18,10 @@
 //	               to a big merchant (give the senders enough: -fund)
 //	-hot deposits  every journal is a deposit from the GBP funding account
 //
+// -shards N, with -hot into, first splits the first account into N shards
+// (the ledger's POST /accounts/:id/shards), so payments into it run side by
+// side instead of queueing for one row.
+//
 // It talks to the services the way any caller does, over HTTP and JSON, so
 // it needs them running: `make dev` forwards the account service to
 // localhost:8081 and the ledger to localhost:8082.
@@ -75,6 +79,7 @@ type config struct {
 	retryShare  float64       // share of requests that resend an earlier one
 	maxInFlight int           // requests allowed at once; more are skipped
 	hot         string        // "" (spread), hotInto or hotDeposits
+	shards      int           // with hotInto, split the first account into this many first (0: don't)
 	accountURL  string
 	ledgerURL   string
 }
@@ -88,6 +93,7 @@ func main() {
 	flag.Int64Var(&cfg.maxAmount, "max-amount", 10_000, "the largest transfer, in pence (10000 is £100)")
 	flag.Float64Var(&cfg.retryShare, "retries", 0.1, "share of requests that resend an earlier one, from 0 to 1")
 	flag.IntVar(&cfg.maxInFlight, "max-in-flight", 100, "requests allowed at once; more are counted as skipped")
+	flag.IntVar(&cfg.shards, "shards", 0, "with -hot into, first split the account that receives every transfer into this many shards (at least 2; the ledger sets the most)")
 	flag.StringVar(&cfg.hot, "hot", "", `make one account take part in every journal: "into" (every transfer into the first account) or "deposits" (every journal a deposit from the funding account)`)
 	flag.StringVar(&cfg.accountURL, "account-url", "http://localhost:8081", "the account service")
 	flag.StringVar(&cfg.ledgerURL, "ledger-url", "http://localhost:8082", "the ledger")
@@ -134,6 +140,8 @@ func (c config) validate() error {
 		return errors.New("-max-in-flight must be at least 1")
 	case c.hot != "" && c.hot != hotInto && c.hot != hotDeposits:
 		return fmt.Errorf("-hot must be %q or %q", hotInto, hotDeposits)
+	case c.shards != 0 && (c.hot != hotInto || c.shards < 2):
+		return errors.New("-shards must be at least 2, with -hot into (the ledger refuses more than it allows)")
 	}
 	return nil
 }
@@ -150,6 +158,14 @@ func run(ctx context.Context, cfg config, client *http.Client, out io.Writer) er
 	accounts, err := openAccounts(ctx, client, cfg, runID)
 	if err != nil {
 		return err
+	}
+	if cfg.shards > 0 {
+		if _, err := fmt.Fprintf(out, "Splitting the first account into %d shards...\n", cfg.shards); err != nil {
+			return err
+		}
+		if err := splitAccount(ctx, client, cfg.ledgerURL, accounts[0], cfg.shards); err != nil {
+			return err
+		}
 	}
 
 	if _, err := fmt.Fprintf(out, "Posting %g journals a second for %s%s (Ctrl-C to stop early)...\n", cfg.rate, cfg.duration, hotNote[cfg.hot]); err != nil {
@@ -239,6 +255,18 @@ func openAccounts(ctx context.Context, client *http.Client, cfg config, runID st
 		}
 	}
 	return ids, nil
+}
+
+// splitAccount splits account into n shards with the ledger.
+func splitAccount(ctx context.Context, client *http.Client, ledgerURL, account string, n int) error {
+	status, body, err := postJSONBody(ctx, client, ledgerURL+"/accounts/"+account+"/shards", map[string]int{"shards": n})
+	if err != nil {
+		return fmt.Errorf("split account %s: %w", account, err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("split account %s: status %d: %s", account, status, body)
+	}
+	return nil
 }
 
 // journal is a POST /journals body (proto/ledger/v1).

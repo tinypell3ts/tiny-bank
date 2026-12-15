@@ -68,6 +68,10 @@ func (f *fakeLedger) Journal(_ context.Context, id uuid.UUID) (Journal, error) {
 	return j, nil
 }
 
+func (f *fakeLedger) Split(_ context.Context, _ uuid.UUID, shards int32) (int32, error) {
+	return shards, nil
+}
+
 func (f *fakeLedger) Balance(_ context.Context, id uuid.UUID) (Balance, error) {
 	b, ok := f.balances[id]
 	if !ok {
@@ -224,6 +228,29 @@ func TestGetBalance(t *testing.T) {
 	for _, path := range []string{"/accounts/" + bob.String() + "/balance", "/accounts/nope/balance"} {
 		if rec := serve(t, ledger, http.MethodGet, path, ""); rec.Code != http.StatusNotFound || errorCode(t, rec) != "not_found.account" {
 			t.Errorf("GET %s = %d %s, want 404 not_found.account", path, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestSplitAccount(t *testing.T) {
+	rec := serve(t, newFake(), http.MethodPost, "/accounts/"+bob.String()+"/shards", `{"shards":8}`)
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || got["account_id"] != bob.String() || got["shards"] != float64(8) {
+		t.Errorf("split = %d %v, want 200 with bob's 8 shards", rec.Code, got)
+	}
+	for path, want := range map[string]string{
+		"/accounts/nope/shards":                 "not_found.account",
+		"/accounts/" + bob.String() + "/shards": "bad_request.invalid_json",
+	} {
+		body := `{"shards":8}`
+		if want == "bad_request.invalid_json" {
+			body = `{"shard":8}`
+		}
+		if rec := serve(t, newFake(), http.MethodPost, path, body); errorCode(t, rec) != want {
+			t.Errorf("POST %s %s = %d %s, want %s", path, body, rec.Code, rec.Body, want)
 		}
 	}
 }

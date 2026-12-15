@@ -14,6 +14,14 @@ syntax = "proto3";
 //                               first journal for a retry with the same key)
 //   GET  /journals/:id          -> Journal
 //   GET  /accounts/:id/balance  -> Balance
+//   POST /accounts/:id/shards   SplitAccountRequest -> AccountShards
+//
+// Splitting an account into shards lets payments into it run side by side
+// instead of queueing for one row: each payment in goes to one shard, and
+// money out checks and takes from all of them. Use it for a busy account,
+// such as a merchant's. Shards are only ever added; asking for the count an
+// account already has changes nothing, and asking for fewer is refused.
+// Other ledger pods start using new shards within about 10 seconds.
 //
 // Before moving money, the ledger checks every customer account with the
 // account service: it must exist, be open, and hold the journal's currency.
@@ -29,6 +37,8 @@ syntax = "proto3";
 //   not_found.account: an account doesn't exist (on POST), or the ledger has
 //     no record of it yet (on GET .../balance)
 //   not_found.journal
+//   bad_request.shards: not from 2 to 64
+//   precondition_failed.shards: fewer shards than the account already has
 //
 // An idempotency key gets one final answer. A refusal (bad_request.currency,
 // precondition_failed, not_found.account) is kept against the key like a
@@ -85,4 +95,18 @@ message Balance {
   // In the currency's minor unit. A customer account's is never negative. A
   // funding account's goes negative as money arrives from outside the bank.
   int64 amount = 3;
+}
+
+// Splits an account into shards.
+message SplitAccountRequest {
+  // How many shards the account should have, its own row included: 2 to 64,
+  // and at least as many as it has.
+  int32 shards = 1;
+}
+
+// How many shards an account has.
+message AccountShards {
+  string account_id = 1;
+  // 1 for an account that isn't split.
+  int32 shards = 2;
 }
