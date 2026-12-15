@@ -18,6 +18,14 @@
 //                               first journal for a retry with the same key)
 //   GET  /journals/:id          -> Journal
 //   GET  /accounts/:id/balance  -> Balance
+//   POST /accounts/:id/shards   SplitAccountRequest -> AccountShards
+//
+// Splitting an account into shards lets payments into it run side by side
+// instead of queueing for one row: each payment in goes to one shard, and
+// money out checks and takes from all of them. Use it for a busy account,
+// such as a merchant's. Shards are only ever added; asking for the count an
+// account already has changes nothing, and asking for fewer is refused.
+// Other ledger pods start using new shards within about 10 seconds.
 //
 // Before moving money, the ledger checks every customer account with the
 // account service: it must exist, be open, and hold the journal's currency.
@@ -33,6 +41,8 @@
 //   not_found.account: an account doesn't exist (on POST), or the ledger has
 //     no record of it yet (on GET .../balance)
 //   not_found.journal
+//   bad_request.shards: not from 2 to 64
+//   precondition_failed.shards: fewer shards than the account already has
 //
 // An idempotency key gets one final answer. A refusal (bad_request.currency,
 // precondition_failed, not_found.account) is kept against the key like a
@@ -327,6 +337,107 @@ func (x *Balance) GetAmount() int64 {
 	return 0
 }
 
+// Splits an account into shards.
+type SplitAccountRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// How many shards the account should have, its own row included: 2 to 64,
+	// and at least as many as it has.
+	Shards        int32 `protobuf:"varint,1,opt,name=shards,proto3" json:"shards,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SplitAccountRequest) Reset() {
+	*x = SplitAccountRequest{}
+	mi := &file_ledger_v1_ledger_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SplitAccountRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SplitAccountRequest) ProtoMessage() {}
+
+func (x *SplitAccountRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ledger_v1_ledger_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SplitAccountRequest.ProtoReflect.Descriptor instead.
+func (*SplitAccountRequest) Descriptor() ([]byte, []int) {
+	return file_ledger_v1_ledger_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *SplitAccountRequest) GetShards() int32 {
+	if x != nil {
+		return x.Shards
+	}
+	return 0
+}
+
+// How many shards an account has.
+type AccountShards struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// 1 for an account that isn't split.
+	Shards        int32 `protobuf:"varint,2,opt,name=shards,proto3" json:"shards,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccountShards) Reset() {
+	*x = AccountShards{}
+	mi := &file_ledger_v1_ledger_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccountShards) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccountShards) ProtoMessage() {}
+
+func (x *AccountShards) ProtoReflect() protoreflect.Message {
+	mi := &file_ledger_v1_ledger_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccountShards.ProtoReflect.Descriptor instead.
+func (*AccountShards) Descriptor() ([]byte, []int) {
+	return file_ledger_v1_ledger_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *AccountShards) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *AccountShards) GetShards() int32 {
+	if x != nil {
+		return x.Shards
+	}
+	return 0
+}
+
 var File_ledger_v1_ledger_proto protoreflect.FileDescriptor
 
 const file_ledger_v1_ledger_proto_rawDesc = "" +
@@ -351,7 +462,13 @@ const file_ledger_v1_ledger_proto_rawDesc = "" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x1a\n" +
 	"\bcurrency\x18\x02 \x01(\tR\bcurrency\x12\x16\n" +
-	"\x06amount\x18\x03 \x01(\x03R\x06amountB;Z9github.com/tinypell3ts/tiny-bank/proto/ledger/v1;ledgerv1b\x06proto3"
+	"\x06amount\x18\x03 \x01(\x03R\x06amount\"-\n" +
+	"\x13SplitAccountRequest\x12\x16\n" +
+	"\x06shards\x18\x01 \x01(\x05R\x06shards\"F\n" +
+	"\rAccountShards\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12\x16\n" +
+	"\x06shards\x18\x02 \x01(\x05R\x06shardsB;Z9github.com/tinypell3ts/tiny-bank/proto/ledger/v1;ledgerv1b\x06proto3"
 
 var (
 	file_ledger_v1_ledger_proto_rawDescOnce sync.Once
@@ -365,18 +482,20 @@ func file_ledger_v1_ledger_proto_rawDescGZIP() []byte {
 	return file_ledger_v1_ledger_proto_rawDescData
 }
 
-var file_ledger_v1_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_ledger_v1_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_ledger_v1_ledger_proto_goTypes = []any{
 	(*PostJournalRequest)(nil),    // 0: ledger.v1.PostJournalRequest
 	(*Entry)(nil),                 // 1: ledger.v1.Entry
 	(*Journal)(nil),               // 2: ledger.v1.Journal
 	(*Balance)(nil),               // 3: ledger.v1.Balance
-	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
+	(*SplitAccountRequest)(nil),   // 4: ledger.v1.SplitAccountRequest
+	(*AccountShards)(nil),         // 5: ledger.v1.AccountShards
+	(*timestamppb.Timestamp)(nil), // 6: google.protobuf.Timestamp
 }
 var file_ledger_v1_ledger_proto_depIdxs = []int32{
 	1, // 0: ledger.v1.PostJournalRequest.entries:type_name -> ledger.v1.Entry
 	1, // 1: ledger.v1.Journal.entries:type_name -> ledger.v1.Entry
-	4, // 2: ledger.v1.Journal.created_at:type_name -> google.protobuf.Timestamp
+	6, // 2: ledger.v1.Journal.created_at:type_name -> google.protobuf.Timestamp
 	3, // [3:3] is the sub-list for method output_type
 	3, // [3:3] is the sub-list for method input_type
 	3, // [3:3] is the sub-list for extension type_name
@@ -395,7 +514,7 @@ func file_ledger_v1_ledger_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ledger_v1_ledger_proto_rawDesc), len(file_ledger_v1_ledger_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

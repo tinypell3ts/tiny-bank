@@ -620,6 +620,45 @@ func TestARefreshDoesntHoldUpOtherPosts(t *testing.T) {
 	}
 }
 
+// TestSplitAddsShardsOnly: a split adds shard rows, which this pod uses at
+// once, and keeps the money already there; the same count again changes
+// nothing, and fewer, a count out of range or an account the ledger hasn't
+// seen are refused.
+func TestSplitAddsShardsOnly(t *testing.T) {
+	s := newTestStore(t)
+	fund(t, s, alice, 1000)
+	fund(t, s, bob, 100)
+	if n, err := s.Split(t.Context(), bob, 4); err != nil || n != 4 {
+		t.Fatalf("Split(bob, 4) = %d, %v; want 4", n, err)
+	}
+	for i := range 40 {
+		if _, _, err := postJournal(s, t.Context(), transfer(fmt.Sprintf("t%d", i), alice, bob, 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var used int
+	if err := s.pool.QueryRow(t.Context(), `SELECT count(DISTINCT shard) FROM entries WHERE account_id = $1`, bob).Scan(&used); err != nil {
+		t.Fatal(err)
+	}
+	if used < 3 {
+		t.Errorf("40 payments after the split used %d of bob's 4 shards, want them spread at once", used)
+	}
+	wantBalance(t, s, bob, gbp(500))
+
+	if n, err := s.Split(t.Context(), bob, 4); err != nil || n != 4 {
+		t.Errorf("splitting again into 4 = %d, %v; want 4, nothing changed", n, err)
+	}
+	_, err := s.Split(t.Context(), bob, 2)
+	wantCode(t, err, "precondition_failed.shards")
+	_, err = s.Split(t.Context(), uuid.New(), 4)
+	wantCode(t, err, "not_found.account")
+	for _, n := range []int32{1, 65} {
+		_, err = s.Split(t.Context(), bob, n)
+		wantCode(t, err, "bad_request.shards")
+	}
+	wantBalance(t, s, bob, gbp(500))
+}
+
 // TestACustomersShardCantGoNegative: the database's backstop, as
 // customer_balance_not_negative is for an account's own row.
 func TestACustomersShardCantGoNegative(t *testing.T) {

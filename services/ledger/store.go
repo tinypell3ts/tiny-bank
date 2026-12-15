@@ -663,3 +663,47 @@ func balanceFrom(r balanceRow) (Balance, error) {
 	}
 	return Balance{AccountID: r.ID, Kind: Kind(r.Kind), Amount: money.New(r.Amount, c)}, nil
 }
+
+// The most shards an account may have (the accounts table checks it too).
+const maxShards = 64
+
+// Split splits account id into n shards, its own row included, and returns
+// how many it has. Shards are only ever added: asking for the count it has
+// changes nothing, and asking for fewer is a precondition_failed.shards.
+// The account's row is locked while its shard rows are added, so posts to
+// it wait a moment, and two splits of one account take turns. This pod uses
+// the new shards at once; others within splitRefresh.
+func (s *Store) Split(ctx context.Context, id uuid.UUID, n int32) (int32, error) {
+	if n < 2 || n > maxShards {
+		return 0, invalid("shards", fmt.Sprintf("shards must be from 2 to %d", maxShards))
+	}
+	var has int32
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT shards FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&has); err != nil {
+			return err
+		}
+		if n < has {
+			return terrors.PreconditionFailed("shards", fmt.Sprintf("account %s has %d shards, and shards are never taken away", id, has), nil)
+		}
+		if n == has {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO account_shards (account_id, kind, shard)
+			SELECT id, kind, g FROM accounts, generate_series($2::int, $3::int - 1) AS g WHERE id = $1`, id, has, n); err != nil {
+			return fmt.Errorf("add shards: %w", err)
+		}
+		_, err := tx.Exec(ctx, `UPDATE accounts SET shards = $2 WHERE id = $1`, id, n)
+		has = n
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errAccountNotFound()
+	}
+	if err != nil {
+		return 0, fmt.Errorf("split account %s: %w", id, err)
+	}
+	s.mu.Lock()
+	s.split = nil // reread on this pod's next post
+	s.mu.Unlock()
+	return has, nil
+}
