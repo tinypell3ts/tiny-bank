@@ -32,10 +32,10 @@ A hot account cut throughput to under half. Constraints on the fix:
 **A busy account can be split into shards: rows of its own balance, which add up to the account's balance. Money in goes to one shard picked at random, so payments into the account run side by side instead of queueing for one row.**
 
 - **Shards.** `accounts.shards` says how many an account has: 1 unless split, at most 64. Shard 0 is the account's own row in `accounts`, as before, and shards 1 and up are rows in `account_shards`. Each entry records which shard it moved, and each shard's balance equals the sum of its entries. A balance read adds the shards up, in one statement, so from one snapshot.
-- **Which accounts.** The funding accounts are split into 8 by a migration. A customer account is split with `POST /accounts/:id/shards`, which only adds shards (asking for fewer is a 412, `precondition_failed.shards`), so a shard that holds money is never taken away.
+- **Which accounts.** The funding accounts are split into 8 by a migration. Any account, usually a customer's such as a merchant, can be split, or given more shards, with `POST /accounts/:id/shards`, which only adds shards (asking for fewer is a 412, `precondition_failed.shards`), so a shard that holds money is never taken away.
 - **Money in picks one shard.** A payment into a split account, and every entry on a funding account (which has no balance to check), locks only the shard it picks, at random. Two payments into a merchant with 8 shards wait for each other only if they pick the same one.
 - **Money out takes from every shard.** Money out of a split customer account locks all of its shards, checks their total, and takes from shard 0 upwards until it's covered, so no shard goes negative. The database backs this up: `customer_shard_not_negative` on every shard, and a foreign key on `(account_id, kind)` so a shard always knows its account is a customer's.
-- **One lock order.** Every post locks `accounts` rows by ID, then `account_shards` rows by account and shard, so two posts that share rows can't deadlock. The locks are `FOR NO KEY UPDATE`, not `FOR UPDATE`: a shard's foreign key makes Postgres take a `KEY SHARE` lock on the funding row, which `FOR UPDATE` blocks, and the race test deadlocked until we changed it.
+- **One lock order.** Every post locks `accounts` rows by ID, then `account_shards` rows by account and shard, so two posts that share rows can't deadlock. The locks are `FOR NO KEY UPDATE`, not `FOR UPDATE`: a post that picked a funding shard still inserts entries naming the funding account, and their foreign key makes Postgres take a `KEY SHARE` lock on the funding row. `FOR UPDATE` on that row blocks it, so a deposit on shard 0 and one on another shard could each wait for the other, and the race test deadlocked until we changed it.
 - **Each pod knows which accounts are split.** Reading shard counts on every post cost a round trip and slowed every post (spread over 1,000 accounts fell to 1,849 a second), so each pod keeps the set of split accounts in memory. It rereads it at most every 10 seconds, through a partial index (`accounts_split`), so the read stays quick however many accounts there are, and other posts carry on with the last set meanwhile. A split on the pod itself clears the set at once.
 - **A pod that hasn't seen a split is only cautious.** It treats the account as one row: money in goes to shard 0, and money out sees only shard 0's balance. So for up to 10 seconds it may refuse a payment the account could afford, but it can never overdraw it, and nothing is lost.
 
@@ -48,7 +48,7 @@ Measured the same way as above:
 | Every transfer into one account, 100 payers, split into 8, run back to back | 918 (p99 398ms) | 1,517 (p99 308ms) | +65% |
 | The same, other runs | 966 and 683 | 1,924 (8 shards), 2,189 (16 shards) | up to about 2× |
 
-With 10 accounts, the 9 payers are busy rows too, which caps the gain. With more payers, 16 shards reach about what the ledger manages with the load spread over 1,000 accounts. Past that, what limits a hot account is the database's overall commit rate, not its row.
+With 10 accounts, the 9 payers are busy rows too, which caps the gain. With more payers, 16 shards reach about 90% of what the ledger manages with the load spread over 1,000 accounts. Past that, the likely limit is the database's overall commit rate rather than the hot row, though we haven't measured that directly.
 
 Alternatives we didn't choose:
 
@@ -60,12 +60,12 @@ Alternatives we didn't choose:
 
 ## Consequences
 
-- Payments into a busy account scale with its shards, until the database's commit rate is the limit.
+- Payments into a busy account scale with its shards, up to about what the ledger manages on spread-out load.
 - Money out of a split account is no faster: it locks every shard, so it waits for whichever payments in hold them. Splitting suits an account paid much more often than it pays out, like a merchant, and not one that pays out as often as it's paid.
 - A journal may have several entries for one account (money out of a split account takes from several shards). Reading a journal adds them up per account, so callers still see one entry per account.
 - Shards can't be merged back: that means moving their balances, and every pod must have stopped using them first. There's no endpoint for it.
 - For up to 10 seconds after a split, other pods keep using the account's own row only: slower, and money out may be refused, but never wrong.
-- The funding accounts' 8 shards are fixed by migration, so changing that is a new migration.
+- The funding accounts start with 8 shards from the migration. More can be added through the endpoint like any account's, never fewer.
 
 ## Security
 
