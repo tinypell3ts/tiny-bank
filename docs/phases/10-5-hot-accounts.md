@@ -50,14 +50,14 @@ make test-integration
 
 This needs Docker. The ledger's tests post into and out of split accounts concurrently and check that no shard goes negative, that balances equal entries, that a pod that hasn't seen a split only refuses more, that a reread that began before a split doesn't undo it, and that deposits on the funding row and on a shard don't deadlock.
 
-With `make dev` running, measure a busy merchant, unsplit and then split into 8, back to back. Each run opens its own accounts:
+With `make dev` running, measure a busy merchant, unsplit and then split into 8, back to back. Each run opens its own accounts, and `-fund` gives each payer £1m, as nothing pays them back and the default £200 would run out within seconds:
 
 ```bash
-make load-journals RATE=3000 DURATION=30s ARGS="-hot into -accounts 100 -max-in-flight 200 -retries 0"
+make load-journals RATE=3000 DURATION=30s ARGS="-hot into -accounts 100 -fund 100000000 -max-in-flight 200 -retries 0"
 ```
 
 ```bash
-make load-journals RATE=3000 DURATION=30s ARGS="-hot into -accounts 100 -max-in-flight 200 -retries 0 -shards 8"
+make load-journals RATE=3000 DURATION=30s ARGS="-hot into -accounts 100 -fund 100000000 -max-in-flight 200 -retries 0 -shards 8"
 ```
 
 On a laptop the split run posts roughly 1.5 to 2 times as many journals a second, with a lower p99. Numbers vary from run to run, so compare runs made one after the other.

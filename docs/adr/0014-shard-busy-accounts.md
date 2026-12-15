@@ -54,7 +54,7 @@ Alternatives we didn't choose:
 
 - **Credits without a check:** add to the funding row (`balance = balance + $1`) without locking it first, as it has no overdraft rule. Measured flat (917 to 1,096 a second, against 1,000): the update still locks the row until the commit, and the commit is most of the time a post holds it. Dropped.
 - **A single writer per account, through Kafka:** post through a topic keyed by account, so one consumer applies an account's posts in order and could batch many into one commit. It could beat shards on one account, but a post would become asynchronous: callers get "accepted", not "posted", and the transaction service, the idempotency rules and every test would change to suit. Worth revisiting if one account outgrows 64 shards.
-- **Commit without waiting for the disk** (`synchronous_commit = off`) or batching commits across requests: faster on every account, but a crash can lose money moves the caller was told had happened. Not acceptable for a ledger.
+- **Commit without waiting for the disk** (`synchronous_commit = off`): faster on every account, but a crash can lose money moves the caller was told had happened. Not acceptable for a ledger.
 - **Optimistic concurrency or `SERIALIZABLE`:** already turned down in ADR-0009. On a hot account nearly every post would conflict and retry, which is slower than queueing.
 - **Splitting automatically when an account gets busy:** more to build and tune, and choosing which merchants to split is an operator's call for now. The endpoint is what an automatic splitter would call later.
 
