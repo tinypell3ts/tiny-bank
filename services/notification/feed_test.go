@@ -1,6 +1,7 @@
 package notification
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -74,5 +75,44 @@ func TestItemsNameTheOtherAccount(t *testing.T) {
 	}
 	if it := change(uuid.Nil(), StateCompleted).Items()[0]; it.Counterparty != uuid.Nil() {
 		t.Errorf("deposit's counterparty = %v, want none", it.Counterparty)
+	}
+}
+
+// TestValidateRefusesWhatNoFeedCanShow: each broken event is ErrMalformed,
+// so the consumer can skip it rather than retry it for ever, and a kind it
+// doesn't know goes in no feed.
+func TestValidateRefusesWhatNoFeedCanShow(t *testing.T) {
+	for _, ok := range []Change{change(alice, StatePending), change(alice, StateFailed), change(uuid.Nil(), StateCompleted)} {
+		if err := ok.Validate(); err != nil {
+			t.Errorf("Validate(%s %s) = %v, want nil", ok.Kind, ok.State, err)
+		}
+	}
+	broken := map[string]func(*Change){
+		"no event ID":           func(c *Change) { c.EventID = uuid.Nil() },
+		"no time":               func(c *Change) { c.CreatedAt = time.Time{} },
+		"unknown kind":          func(c *Change) { c.Kind = "refund" },
+		"transfer with no from": func(c *Change) { c.From = uuid.Nil() },
+		"transfer to itself":    func(c *Change) { c.From = c.To },
+		"deposit with a from":   func(c *Change) { c.Kind = TransferDeposit },
+		"zero amount":           func(c *Change) { c.Amount = money.New(0, money.GBP()) },
+		"over the most":         func(c *Change) { c.Amount = money.New(money.MaxAmount+1, money.GBP()) },
+		"no currency":           func(c *Change) { c.Amount = money.New(300, money.Currency{}) },
+		"unknown state":         func(c *Change) { c.State = "" },
+		"failed with no reason": func(c *Change) { c.State = StateFailed },
+		"reason but not failed": func(c *Change) { c.FailureReason = "precondition_failed.insufficient_funds" },
+	}
+	for name, breakIt := range broken {
+		t.Run(name, func(t *testing.T) {
+			c := change(alice, StateCompleted)
+			breakIt(&c)
+			if err := c.Validate(); !errors.Is(err, ErrMalformed) {
+				t.Errorf("Validate = %v, want ErrMalformed", err)
+			}
+		})
+	}
+	unknown := change(alice, StateCompleted)
+	unknown.Kind = "refund"
+	if items := unknown.Items(); len(items) != 0 {
+		t.Errorf("Items of an unknown kind = %+v, want none", items)
 	}
 }
