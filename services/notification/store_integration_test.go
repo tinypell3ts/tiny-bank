@@ -3,6 +3,7 @@
 package notification
 
 import (
+	"errors"
 	"testing"
 	"time"
 	"uuid"
@@ -104,18 +105,58 @@ func TestAFinishedItemNeverGoesBack(t *testing.T) {
 	}
 }
 
+// TestAMalformedEventSavesNothing: an event no feed can show is refused as
+// ErrMalformed before anything is saved, so the consumer can skip it.
+func TestAMalformedEventSavesNothing(t *testing.T) {
+	s := newTestStore(t)
+	bad := change(alice, StateFailed)
+	bad.FailureReason = ""
+	if _, err := s.Apply(t.Context(), bad); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Apply of a failure with no reason = %v, want ErrMalformed", err)
+	}
+	if got := mustFeed(t, s, alice); len(got) != 0 {
+		t.Errorf("alice's feed = %+v, want empty", got)
+	}
+}
+
 // TestAFailedApplySavesNothing: the event's ID is only kept if its feed
 // changes are, so a retry after a failure applies it rather than skipping it.
+// A trigger makes the feed write fail after the inbox insert has run.
 func TestAFailedApplySavesNothing(t *testing.T) {
-	s := newTestStore(t)
-	bad := change(alice, StateCompleted)
-	bad.Amount = money.New(0, money.GBP()) // the table refuses it
-	if _, err := s.Apply(t.Context(), bad); err == nil {
-		t.Fatal("Apply of a zero amount = nil, want the table's check to refuse it")
+	pool := dbtest.Migrated(t, Migrations())
+	s := NewStore(pool)
+	for _, sql := range []string{
+		`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END; $$`,
+		`CREATE TRIGGER refuse BEFORE INSERT ON feed_items FOR EACH ROW EXECUTE FUNCTION refuse()`,
+	} {
+		if _, err := pool.Exec(t.Context(), sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
 	}
-	bad.Amount = money.New(300, money.GBP())
-	if !mustApply(t, s, bad) {
+	c := change(alice, StateCompleted)
+	if _, err := s.Apply(t.Context(), c); err == nil {
+		t.Fatal("Apply with the feed write refused = nil, want an error")
+	}
+	if _, err := pool.Exec(t.Context(), `DROP TRIGGER refuse ON feed_items`); err != nil {
+		t.Fatal(err)
+	}
+	if !mustApply(t, s, c) {
 		t.Error("the event, retried after a failure, wasn't applied: its ID was kept without its changes")
+	}
+}
+
+func TestPruneForgetsOnlyOldEventIDs(t *testing.T) {
+	s := newTestStore(t)
+	c := change(alice, StatePending)
+	mustApply(t, s, c)
+	if n, err := s.Prune(t.Context(), time.Now().Add(-time.Hour)); err != nil || n != 0 {
+		t.Fatalf("Prune of IDs over an hour old = %d, %v; want 0, nil", n, err)
+	}
+	if mustApply(t, s, c) {
+		t.Error("a recent event's repeat was applied after pruning older IDs")
+	}
+	if n, err := s.Prune(t.Context(), time.Now().Add(time.Hour)); err != nil || n != 1 {
+		t.Fatalf("Prune of everything = %d, %v; want 1, nil", n, err)
 	}
 }
 

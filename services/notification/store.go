@@ -16,9 +16,16 @@ import (
 // FeedLength is how many items a feed holds: the most recently created.
 const FeedLength = 50
 
-// Store keeps the feeds and the inbox, in the service's Postgres database.
-// Every query passes values as parameters, never by building SQL from
-// strings.
+// InboxKeep is how long an event's ID stays in the inbox: a day longer than
+// Kafka keeps events (a week), as a repeat can only come from Kafka.
+const InboxKeep = 8 * 24 * time.Hour
+
+// Store keeps the feeds and the inbox, in the service's Postgres database
+// (its schema is migrations/, applied by db.Migrate when the service
+// starts). Events arrive at least once, so each is applied in one
+// transaction with its event ID saved in the inbox, and a repeat changes
+// nothing. Every query passes values as parameters, never by building SQL
+// from strings.
 type Store struct{ pool *pgxpool.Pool }
 
 // NewStore returns a Store using pool. The schema must already be migrated.
@@ -28,11 +35,17 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // its event ID in the inbox, in one transaction. applied is false if the
 // inbox already had the event: it was handled before, so nothing changes.
 //
+// An event Change.Validate refuses is an error wrapping ErrMalformed, and
+// saves nothing: trying it again would fail the same way.
+//
 // A feed item only moves forward: a pending item becomes completed or
 // failed, and a finished one never changes again. So an older event that
 // arrives after a newer one, which Kafka's order per transfer should never
 // allow, can't undo it either.
 func (s *Store) Apply(ctx context.Context, change Change) (applied bool, err error) {
+	if err := change.Validate(); err != nil {
+		return false, err
+	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO inbox (event_id) VALUES ($1) ON CONFLICT DO NOTHING`, change.EventID)
 		if err != nil || tag.RowsAffected() == 0 {
@@ -59,6 +72,17 @@ func (s *Store) Apply(ctx context.Context, change Change) (applied bool, err err
 		return false, fmt.Errorf("apply event %s: %w", change.EventID, err)
 	}
 	return applied, nil
+}
+
+// Prune deletes the inbox's event IDs received before before, and returns
+// how many. Run it with now minus InboxKeep: older IDs can't be repeated, so
+// keeping them only grows the table.
+func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM inbox WHERE received_at < $1`, before)
+	if err != nil {
+		return 0, fmt.Errorf("prune inbox: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // itemColumns is selected by every feed query: itemRow's columns, from its

@@ -7,6 +7,9 @@ CREATE TABLE inbox (
     event_id    uuid        PRIMARY KEY,
     received_at timestamptz NOT NULL DEFAULT now()
 );
+-- A repeat can only come from Kafka, which keeps events for a week, so older
+-- IDs are pruned (Store.Prune), oldest first.
+CREATE INDEX inbox_received ON inbox (received_at);
 
 -- Each account's feed: one row per transfer it's in, as that account sees
 -- it, kept up to date as the transfer's events arrive. It's a view built
