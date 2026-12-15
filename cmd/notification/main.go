@@ -23,6 +23,6 @@ func main() { kit.Main("notification", run) }
 
 // routes is the feed API, on the service's database.
 func routes(router *typhon.Router, deps db.Deps) error {
-	notification.RegisterRoutes(router, notification.NewStore(deps.Pool))
+	notification.RegisterRoutes(router, notification.NewStore(deps.Pool), deps.Logger)
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func (f fakeFeeds) Feed(_ context.Context, account uuid.UUID) ([]Item, error) {
 func serve(t *testing.T, feeds Feeds, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	router := typhon.Router{}
-	RegisterRoutes(&router, feeds)
+	RegisterRoutes(&router, feeds, slog.New(slog.DiscardHandler))
 	h := kit.Handler(slog.New(slog.DiscardHandler), obs.NewRegistry(), &router, new(atomic.Bool), nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
@@ -109,6 +110,46 @@ func TestFeedOfAnIDThatIsntCanonicalIsNotFound(t *testing.T) {
 func TestFeedHidesAStoreFailure(t *testing.T) {
 	rec := serve(t, fakeFeeds{err: errors.New("connection to 10.0.0.7 refused")}, "/accounts/"+alice.String()+"/feed")
 	if rec.Code != http.StatusInternalServerError || errorCode(t, rec) != "internal_service" {
-		t.Errorf("status = %d, body %s; want a 500 that hides the cause", rec.Code, rec.Body)
+		t.Errorf("status = %d, body %s; want a 500", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "10.0.0.7") || strings.Contains(rec.Body.String(), "refused") {
+		t.Errorf("body = %s, want the store's error hidden", rec.Body)
+	}
+}
+
+// TestEveryKindAndStateHasAContractValue: an item the mapping misses would
+// be UNSPECIFIED, which apps hide, so every value the store holds must map.
+func TestEveryKindAndStateHasAContractValue(t *testing.T) {
+	for _, k := range []ItemKind{ItemTransferIn, ItemTransferOut, ItemDeposit} {
+		if itemKinds[k] == notificationv1.FeedItemKind_FEED_ITEM_KIND_UNSPECIFIED {
+			t.Errorf("kind %q has no contract value", k)
+		}
+	}
+	for _, s := range []State{StatePending, StateCompleted, StateFailed} {
+		if itemStates[s] == notificationv1.FeedItemState_FEED_ITEM_STATE_UNSPECIFIED {
+			t.Errorf("state %q has no contract value", s)
+		}
+	}
+}
+
+// TestAnItemTheContractCantShowIsLogged: a kind or state with no contract
+// value is served as UNSPECIFIED, and a warning says which transfer.
+func TestAnItemTheContractCantShowIsLogged(t *testing.T) {
+	var logs strings.Builder
+	router := typhon.Router{}
+	odd := Item{AccountID: alice, TransferID: uuid.New(), Kind: "refund", Amount: money.New(300, money.GBP()), State: "reversed"}
+	RegisterRoutes(&router, fakeFeeds{feeds: map[uuid.UUID][]Item{alice: {odd}}}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	h := kit.Handler(slog.New(slog.DiscardHandler), obs.NewRegistry(), &router, new(atomic.Bool), nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/accounts/"+alice.String()+"/feed", nil))
+	var feed notificationv1.Feed
+	if err := protojson.Unmarshal(rec.Body.Bytes(), &feed); err != nil || len(feed.GetItems()) != 1 ||
+		feed.GetItems()[0].GetKind() != notificationv1.FeedItemKind_FEED_ITEM_KIND_UNSPECIFIED {
+		t.Fatalf("feed = %s, want the item with an unspecified kind", rec.Body)
+	}
+	for _, want := range []string{`"kind":"refund"`, `"state":"reversed"`, odd.TransferID.String()} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs = %s, want a warning naming %s", logs.String(), want)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package notification
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"uuid"
 
@@ -25,17 +26,19 @@ type Feeds interface {
 //	GET /accounts/:id/feed  Feed: an account's most recent transfers and deposits
 //
 // Handlers return terrors. kit.Handler turns them into responses, and logs
-// and hides anything internal.
+// and hides anything internal. logger gets a warning for any item whose kind
+// or state the contract has no value for.
 //
 // There is no authentication yet: any caller can read any account's feed.
 // The service must stay internal (ClusterIP, no Ingress).
-func RegisterRoutes(router *typhon.Router, feeds Feeds) {
-	h := handler{feeds: feeds}
+func RegisterRoutes(router *typhon.Router, feeds Feeds, logger *slog.Logger) {
+	h := handler{feeds: feeds, logger: logger}
 	router.GET("/accounts/:id/feed", h.feed)
 }
 
 type handler struct {
-	feeds Feeds
+	feeds  Feeds
+	logger *slog.Logger
 }
 
 func (h handler) feed(req typhon.Request) typhon.Response {
@@ -50,6 +53,12 @@ func (h handler) feed(req typhon.Request) typhon.Response {
 	feed := &notificationv1.Feed{AccountId: id.String(), Items: make([]*notificationv1.FeedItem, len(items))}
 	for i, it := range items {
 		feed.Items[i] = itemToProto(it)
+		if _, ok := itemKinds[it.Kind]; !ok {
+			h.logger.WarnContext(req.Context, "feed item has a kind the contract can't show, so apps hide it", "transfer_id", it.TransferID, "kind", it.Kind)
+		}
+		if _, ok := itemStates[it.State]; !ok {
+			h.logger.WarnContext(req.Context, "feed item has a state the contract can't show, so apps hide it", "transfer_id", it.TransferID, "state", it.State)
+		}
 	}
 	return kit.Respond(req, feed, http.StatusOK)
 }
@@ -74,7 +83,7 @@ func itemToProto(it Item) *notificationv1.FeedItem {
 
 // itemKinds and itemStates map the store's values to the contract's. A value
 // missing here becomes UNSPECIFIED, which the contract tells callers not to
-// show as money moved.
+// show, so the handler logs a warning and a test checks every value is here.
 var (
 	itemKinds = map[ItemKind]notificationv1.FeedItemKind{
 		ItemTransferIn:  notificationv1.FeedItemKind_FEED_ITEM_KIND_TRANSFER_IN,
