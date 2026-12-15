@@ -18,6 +18,13 @@
 //
 //   GET /accounts/:id/feed  -> Feed
 //
+// What each side sees: the account money comes from sees a transfer from
+// the moment it's created, pending, then completed or failed, with why it
+// failed. The account it goes to sees it only once it's completed, as money
+// that arrived: never a pending payment that might not come, and never why
+// someone else's payment failed, which could say they couldn't afford it.
+// A deposit is the account's own, so it's seen from creation.
+//
 // The service doesn't check that an account exists: an account it has no
 // transfers for, including one that doesn't exist, has an empty feed.
 //
@@ -48,7 +55,8 @@ type FeedItemKind int32
 
 const (
 	FeedItemKind_FEED_ITEM_KIND_UNSPECIFIED FeedItemKind = 0
-	// From another account into this one.
+	// From another account into this one. Always COMPLETED: the account it
+	// goes to doesn't see it before.
 	FeedItemKind_FEED_ITEM_KIND_TRANSFER_IN FeedItemKind = 1
 	// From this account to another.
 	FeedItemKind_FEED_ITEM_KIND_TRANSFER_OUT FeedItemKind = 2
@@ -157,10 +165,12 @@ func (FeedItemState) EnumDescriptor() ([]byte, []int) {
 
 // An account's feed: its most recent transfers and deposits.
 type Feed struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	AccountId string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	// At most 50, the most recently created first. Each transfer appears
-	// once, as it is now.
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The account this feed is for: a UUID, lower-case with dashes.
+	AccountId string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// At most 50, the most recently created first (two created at the same
+	// moment: the higher transfer_id first). Each transfer appears once, as
+	// it is now.
 	Items         []*FeedItem `protobuf:"bytes,2,rep,name=items,proto3" json:"items,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -215,8 +225,11 @@ type FeedItem struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The transfer's ID, a UUID: GET /transfers/:id on the transaction
 	// service has the rest.
-	TransferId string       `protobuf:"bytes,1,opt,name=transfer_id,json=transferId,proto3" json:"transfer_id,omitempty"`
-	Kind       FeedItemKind `protobuf:"varint,2,opt,name=kind,proto3,enum=notification.v1.FeedItemKind" json:"kind,omitempty"`
+	TransferId string `protobuf:"bytes,1,opt,name=transfer_id,json=transferId,proto3" json:"transfer_id,omitempty"`
+	// Which way the money went, for this account. Don't show an item whose
+	// kind is FEED_ITEM_KIND_UNSPECIFIED or one you don't recognise: amount
+	// alone can't say whether money came in or went out.
+	Kind FeedItemKind `protobuf:"varint,2,opt,name=kind,proto3,enum=notification.v1.FeedItemKind" json:"kind,omitempty"`
 	// The other account: who sent it (TRANSFER_IN) or who it went to
 	// (TRANSFER_OUT). Empty for a deposit, which comes from outside the bank.
 	CounterpartyAccountId string `protobuf:"bytes,3,opt,name=counterparty_account_id,json=counterpartyAccountId,proto3" json:"counterparty_account_id,omitempty"`
@@ -229,7 +242,8 @@ type FeedItem struct {
 	// "not finished": never show the money as moved.
 	State FeedItemState `protobuf:"varint,6,opt,name=state,proto3,enum=notification.v1.FeedItemState" json:"state,omitempty"`
 	// Why it failed, once FAILED: the ledger's terror code, like
-	// precondition_failed.insufficient_funds.
+	// precondition_failed.insufficient_funds. Only the account money comes
+	// from ever sees a failed transfer.
 	FailureReason string `protobuf:"bytes,7,opt,name=failure_reason,json=failureReason,proto3" json:"failure_reason,omitempty"`
 	// When the transfer was created.
 	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`

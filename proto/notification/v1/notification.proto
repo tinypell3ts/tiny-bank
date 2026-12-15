@@ -14,6 +14,13 @@ syntax = "proto3";
 //
 //   GET /accounts/:id/feed  -> Feed
 //
+// What each side sees: the account money comes from sees a transfer from
+// the moment it's created, pending, then completed or failed, with why it
+// failed. The account it goes to sees it only once it's completed, as money
+// that arrived: never a pending payment that might not come, and never why
+// someone else's payment failed, which could say they couldn't afford it.
+// A deposit is the account's own, so it's seen from creation.
+//
 // The service doesn't check that an account exists: an account it has no
 // transfers for, including one that doesn't exist, has an empty feed.
 //
@@ -27,9 +34,11 @@ option go_package = "github.com/tinypell3ts/tiny-bank/proto/notification/v1;noti
 
 // An account's feed: its most recent transfers and deposits.
 message Feed {
+  // The account this feed is for: a UUID, lower-case with dashes.
   string account_id = 1;
-  // At most 50, the most recently created first. Each transfer appears
-  // once, as it is now.
+  // At most 50, the most recently created first (two created at the same
+  // moment: the higher transfer_id first). Each transfer appears once, as
+  // it is now.
   repeated FeedItem items = 2;
 }
 
@@ -38,6 +47,9 @@ message FeedItem {
   // The transfer's ID, a UUID: GET /transfers/:id on the transaction
   // service has the rest.
   string transfer_id = 1;
+  // Which way the money went, for this account. Don't show an item whose
+  // kind is FEED_ITEM_KIND_UNSPECIFIED or one you don't recognise: amount
+  // alone can't say whether money came in or went out.
   FeedItemKind kind = 2;
   // The other account: who sent it (TRANSFER_IN) or who it went to
   // (TRANSFER_OUT). Empty for a deposit, which comes from outside the bank.
@@ -51,7 +63,8 @@ message FeedItem {
   // "not finished": never show the money as moved.
   FeedItemState state = 6;
   // Why it failed, once FAILED: the ledger's terror code, like
-  // precondition_failed.insufficient_funds.
+  // precondition_failed.insufficient_funds. Only the account money comes
+  // from ever sees a failed transfer.
   string failure_reason = 7;
   // When the transfer was created.
   google.protobuf.Timestamp created_at = 8;
@@ -63,7 +76,8 @@ message FeedItem {
 // added at the end.
 enum FeedItemKind {
   FEED_ITEM_KIND_UNSPECIFIED = 0;
-  // From another account into this one.
+  // From another account into this one. Always COMPLETED: the account it
+  // goes to doesn't see it before.
   FEED_ITEM_KIND_TRANSFER_IN = 1;
   // From this account to another.
   FEED_ITEM_KIND_TRANSFER_OUT = 2;
