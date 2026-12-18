@@ -2,11 +2,14 @@ package notification
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tinypell3ts/tiny-bank/pkg/db"
@@ -35,8 +38,9 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // its event ID in the inbox, in one transaction. applied is false if the
 // inbox already had the event: it was handled before, so nothing changes.
 //
-// An event Change.Validate refuses is an error wrapping ErrMalformed, and
-// saves nothing: trying it again would fail the same way.
+// An event Change.Validate refuses, or whose values Postgres does, is an
+// error wrapping ErrMalformed, and saves nothing: trying it again would fail
+// the same way.
 //
 // A feed item only moves forward: a pending item becomes completed or
 // failed, and a finished one never changes again. So an older event that
@@ -68,10 +72,21 @@ func (s *Store) Apply(ctx context.Context, change Change) (applied bool, err err
 		}
 		return tx.SendBatch(ctx, batch).Close()
 	})
+	if refusesValues(err) {
+		return false, fmt.Errorf("%w: apply event %s: %w", ErrMalformed, change.EventID, err)
+	}
 	if err != nil {
 		return false, fmt.Errorf("apply event %s: %w", change.EventID, err)
 	}
 	return applied, nil
+}
+
+// refusesValues reports whether err is Postgres refusing the values it was
+// given, which it always will: SQLSTATE class 22 (data it can't store, like
+// text holding a NUL byte) or 23 (a broken constraint).
+func refusesValues(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "23"))
 }
 
 // Prune deletes the inbox's event IDs received before before, and returns
