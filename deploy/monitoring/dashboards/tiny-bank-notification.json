@@ -72,12 +72,14 @@
           ]
         },
         "colorMode": "value",
-        "graphMode": "area"
+        "graphMode": "none"
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "max(kafka_consumer_lag_seconds{group=\"notification\"})"
+          "expr": "max(kafka_consumer_lag_seconds{group=\"notification\"})",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -135,7 +137,7 @@
       "id": 3,
       "type": "stat",
       "title": "Events skipped",
-      "description": "Events in this time range that no feed could show. Each is a change missing from a feed, so this should be 0. The service logs each one's partition, offset and reason.",
+      "description": "Events in this time range that no feed could show. Each is a change missing from a feed, so this should be 0. The service logs each one's partition, offset and reason. It adds what a new pod had already skipped when Prometheus first scraped it, which increase() alone leaves out.",
       "gridPos": {
         "x": 16,
         "y": 0,
@@ -177,7 +179,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(notification_transfer_events_total{result=\"skipped\"}[$__range]))"
+          "expr": "sum(increase(notification_transfer_events_total{result=\"skipped\"}[$__range])) + (sum(min_over_time(notification_transfer_events_total{result=\"skipped\"}[$__range]) unless notification_transfer_events_total{result=\"skipped\"} offset $__range) or vector(0))"
         }
       ]
     },

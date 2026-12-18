@@ -40,8 +40,9 @@ func NewTransferEvents(feeds Applier, logger *slog.Logger, reg prometheus.Regist
 		Help: "TransferChanged events handled, by result: applied, repeat (already applied) or skipped (malformed, so in no feed).",
 	}, []string{"result"})
 	reg.MustRegister(events)
-	// Start each result at 0, so Prometheus sees the first event as an
-	// increase: a single skipped one should show.
+	// Start each result at 0, so Prometheus sees the first event after a
+	// scrape as an increase. Events handled before a pod's first scrape are
+	// in the first value it sees, so the dashboard adds that for new pods.
 	for _, result := range []string{"applied", "repeat", "skipped"} {
 		events.WithLabelValues(result)
 	}
