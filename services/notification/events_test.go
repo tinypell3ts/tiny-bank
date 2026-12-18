@@ -83,6 +83,15 @@ func TestHandleAppliesTheEventAsAChange(t *testing.T) {
 	}
 }
 
+// TestEveryResultStartsAtZero: Prometheus can't see an increase in a series
+// that didn't exist before it, so it would miss the first skipped event.
+func TestEveryResultStartsAtZero(t *testing.T) {
+	events, _ := newEvents(&fakeApplier{})
+	if n := testutil.CollectAndCount(events.events); n != 3 {
+		t.Errorf("%d series before any event, want applied, repeat and skipped", n)
+	}
+}
+
 func TestHandleCountsARepeat(t *testing.T) {
 	events, _ := newEvents(&fakeApplier{applied: false})
 	if err := events.Handle(t.Context(), message(t, event())); err != nil {
