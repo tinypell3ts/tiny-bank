@@ -22,7 +22,7 @@ A bank must be able to answer **"what happened to this customer's money, and why
 | 8 | Jaeger on the cluster; OpenTelemetry tracing across services, database queries and the transaction finisher; trace and request IDs saved on each transfer ✅ |
 | 9 | Trace context in Kafka headers: a send span per message and a process span around its handler, in the sender's trace ✅ |
 | 10 | Outbox backlog metrics (events waiting, the oldest's age, events sent) on the transaction dashboard; events carry the trace of the change that saved them ✅ |
-| 11 | Consumer lag metrics |
+| 11 | Consumer lag, and what became of each event, for the notification service ✅ |
 | 13 | Dashboards and alert rules |
 
 ## Current
@@ -87,6 +87,17 @@ Why metrics work this way, and what is deferred: [ADR-0003](adr/0003-measure-ser
   | `outbox_sent_events_total` | counter | none | Events sent to Kafka and deleted from the outbox |
 
   Every pod's relay sets the gauges each second, so read them with `max()` too.
+
+- **Notification metrics** say whether customers' feeds are keeping up with their money. The first is in every service that uses `kafka.Consume` ([lag.go](../pkg/kafka/lag.go)), the second is the notification service's own ([events.go](../services/notification/events.go)):
+
+  | Metric | Type | Labels | Answers |
+  |---|---|---|---|
+  | `kafka_consumer_lag_seconds` | gauge | `group`, `topic`, `partition` | How long ago the message being handled was sent, or 0 if none is waiting: how far behind the consumer is |
+  | `notification_transfer_events_total` | counter | `result` (`applied`, `repeat`, `skipped`) | What became of each event. `skipped` should stay at 0: each one is a change missing from a feed, with the reason in the logs |
+
+  Lag is a time rather than a count of messages. "Feeds are five minutes behind" means the same on a quiet day and a busy one, and a count would need each partition's newest offset, which a consumer stops hearing while it's stuck on a message. It's worked out at each scrape, so a stuck partition's lag keeps growing.
+
+  Each partition is reported only by the pod that has it, so read the lag with `max()`. **No series at all is bad news too:** no pod has the partitions, because the consumers are down or can't reach Kafka. An alert needs both, a high lag and `absent()`. Time an event spends in the sender's outbox isn't counted; `outbox_oldest_waiting_seconds` has that.
 
 - **Following one request across services:** `kit.Get` and `kit.Post` pass the request ID and the trace on, so the same `request_id` is in the ledger's log lines and in the account service's lines for its checks. Each journal stores the request ID that posted it, so the audit trail leads from a movement of money to the logs of the request that made it.
 
