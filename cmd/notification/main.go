@@ -17,7 +17,6 @@ import (
 	"github.com/tinypell3ts/tiny-bank/pkg/kafka"
 	"github.com/tinypell3ts/tiny-bank/pkg/kit"
 	"github.com/tinypell3ts/tiny-bank/services/notification"
-	"github.com/tinypell3ts/tiny-bank/services/transaction"
 )
 
 // run is the whole service. Tests run it with kittest.Start.
@@ -42,11 +41,11 @@ func routes(router *typhon.Router, deps db.Deps) error {
 	notification.RegisterRoutes(router, store, deps.Logger)
 	events := notification.NewTransferEvents(store, deps.Logger, deps.Metrics)
 	deps.Background(func(ctx context.Context) {
-		err := kafka.Consume(ctx, brokers, consumerGroup, []string{transaction.TransfersTopic}, events.Handle, deps.Logger)
+		err := kafka.Consume(ctx, brokers, consumerGroup, []string{kafka.TransfersTopic}, events.Handle, deps.Logger)
 		if err != nil {
 			deps.Logger.ErrorContext(ctx, "transfer events: no consumer, so feeds aren't updated", "error", err)
 		}
 	})
-	deps.Background(func(ctx context.Context) { notification.KeepPruning(ctx, store, deps.Logger) })
+	deps.Background(func(ctx context.Context) { notification.KeepPruning(ctx, store.Prune, deps.Logger) })
 	return nil
 }

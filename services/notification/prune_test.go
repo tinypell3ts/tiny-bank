@@ -7,23 +7,17 @@ import (
 	"time"
 )
 
-type fakePruner struct {
-	before []time.Time
-	cancel context.CancelFunc
-}
-
-func (f *fakePruner) Prune(_ context.Context, before time.Time) (int64, error) {
-	f.before = append(f.before, before)
-	f.cancel()
-	return 3, nil
-}
-
 func TestKeepPruningPrunesAtOnceAndStopsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	pruner := &fakePruner{cancel: cancel}
+	var pruned []time.Time
+	prune := func(_ context.Context, before time.Time) (int64, error) {
+		pruned = append(pruned, before)
+		cancel()
+		return 3, nil
+	}
 	done := make(chan struct{})
 	go func() {
-		KeepPruning(ctx, pruner, slog.New(slog.DiscardHandler))
+		KeepPruning(ctx, prune, slog.New(slog.DiscardHandler))
 		close(done)
 	}()
 	select {
@@ -31,10 +25,10 @@ func TestKeepPruningPrunesAtOnceAndStopsWithItsContext(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("KeepPruning didn't stop when its context ended")
 	}
-	if len(pruner.before) != 1 {
-		t.Fatalf("pruned %d times, want 1", len(pruner.before))
+	if len(pruned) != 1 {
+		t.Fatalf("pruned %d times, want 1", len(pruned))
 	}
-	if age := time.Since(pruner.before[0]); age < InboxKeep || age > InboxKeep+time.Minute {
+	if age := time.Since(pruned[0]); age < InboxKeep || age > InboxKeep+time.Minute {
 		t.Errorf("pruned before %v ago, want InboxKeep (%v)", age, InboxKeep)
 	}
 }

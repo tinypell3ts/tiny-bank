@@ -9,17 +9,12 @@ import (
 // pruneEvery is how often KeepPruning forgets old event IDs.
 const pruneEvery = time.Hour
 
-// Pruner is what KeepPruning needs. *Store implements it.
-type Pruner interface {
-	Prune(ctx context.Context, before time.Time) (int64, error)
-}
-
 // KeepPruning forgets event IDs older than InboxKeep, now and then every
-// pruneEvery, until ctx ends. A failure is logged and tried again next time:
+// pruneEvery, until ctx ends. prune is Store.Prune. A failure is logged and tried again next time:
 // until then the inbox only grows.
-func KeepPruning(ctx context.Context, inbox Pruner, logger *slog.Logger) {
+func KeepPruning(ctx context.Context, prune func(ctx context.Context, before time.Time) (int64, error), logger *slog.Logger) {
 	for {
-		n, err := inbox.Prune(ctx, time.Now().Add(-InboxKeep))
+		n, err := prune(ctx, time.Now().Add(-InboxKeep))
 		switch {
 		case err != nil && ctx.Err() == nil:
 			logger.ErrorContext(ctx, "prune inbox, will try again", "error", err, "retry_in", pruneEvery.String())

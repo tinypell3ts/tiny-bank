@@ -9,35 +9,31 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/tinypell3ts/tiny-bank/pkg/db/dbtest"
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka"
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka/kafkatest"
 	"github.com/tinypell3ts/tiny-bank/pkg/kit/kittest"
 	notificationv1 "github.com/tinypell3ts/tiny-bank/proto/notification/v1"
 	transactionv1 "github.com/tinypell3ts/tiny-bank/proto/transaction/v1"
-	"github.com/tinypell3ts/tiny-bank/services/transaction"
 )
 
 // service runs the real notification service on Postgres and an in-memory
 // Kafka, and returns its URL and a client to send events with.
 func service(t *testing.T) (string, *kittest.Logs, *kgo.Client) {
 	t.Helper()
-	kafka, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(3, transaction.TransfersTopic))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(kafka.Close)
-	producer, err := kgo.NewClient(kgo.SeedBrokers(kafka.ListenAddrs()...))
+	brokers := kafkatest.Cluster(t, 3, kafka.TransfersTopic)
+	producer, err := kgo.NewClient(kgo.SeedBrokers(brokers...))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(producer.Close)
 	base, logs := kittest.Start(t, run, map[string]string{
-		"DATABASE_URL": dbtest.Database(t), "KAFKA_BROKERS": strings.Join(kafka.ListenAddrs(), ","),
+		"DATABASE_URL": dbtest.Database(t), "KAFKA_BROKERS": strings.Join(brokers, ","),
 	})
 	return base, logs, producer
 }
@@ -51,7 +47,7 @@ func send(t *testing.T, producer *kgo.Client, events ...*transactionv1.TransferC
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &kgo.Record{Topic: transaction.TransfersTopic, Key: []byte(ev.GetTransfer().GetId()), Value: b}
+		r := &kgo.Record{Topic: kafka.TransfersTopic, Key: []byte(ev.GetTransfer().GetId()), Value: b}
 		if err := producer.ProduceSync(t.Context(), r).FirstErr(); err != nil {
 			t.Fatal(err)
 		}
