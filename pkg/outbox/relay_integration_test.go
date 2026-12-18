@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/tinypell3ts/tiny-bank/pkg/kafka"
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka/kafkatest"
 	"github.com/tinypell3ts/tiny-bank/pkg/kit/kittest"
 )
 
@@ -29,12 +30,8 @@ import (
 func setup(t *testing.T) (*pgxpool.Pool, []string, *Relay) {
 	t.Helper()
 	pool := migrated(t)
-	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, "events"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cluster.Close)
-	return pool, cluster.ListenAddrs(), newRelay(t, pool, cluster.ListenAddrs())
+	brokers := kafkatest.Cluster(t, 1, "events")
+	return pool, brokers, newRelay(t, pool, brokers)
 }
 
 func newRelay(t *testing.T, pool *pgxpool.Pool, brokers []string) *Relay {

@@ -35,12 +35,21 @@ import (
 	"github.com/tinypell3ts/tiny-bank/pkg/obs"
 )
 
+// TransfersTopic carries the transaction service's TransferChanged events
+// (proto/transaction/v1/events.proto). It's here, not in that service, so a
+// consumer needn't import the producer's code. The topic itself is declared
+// in deploy/kafka/topics.yaml.
+const TransfersTopic = "transaction.transfers"
+
 // BrokersSetting is the setting that says where Kafka is: a comma-separated
 // list of host:port, tiny-bank-kafka-bootstrap.kafka:9092 on the cluster.
 const BrokersSetting = "KAFKA_BROKERS"
 
 // Brokers reads BrokersSetting from getenv. It's required: a service that
-// sends or receives messages refuses to start without it.
+// sends or receives messages refuses to start without it, or with one that
+// isn't a list of addresses. Found later, when its background work makes a
+// client, a bad address would leave the service looking healthy while it
+// sent or received nothing.
 func Brokers(getenv func(string) string) ([]string, error) {
 	var brokers []string
 	for b := range strings.SplitSeq(getenv(BrokersSetting), ",") {
@@ -50,6 +59,9 @@ func Brokers(getenv func(string) string) ([]string, error) {
 	}
 	if len(brokers) == 0 {
 		return nil, fmt.Errorf("%s is required, like tiny-bank-kafka-bootstrap.kafka:9092", BrokersSetting)
+	}
+	if err := kgo.ValidateOpts(kgo.SeedBrokers(brokers...)); err != nil {
+		return nil, fmt.Errorf("%s: %w", BrokersSetting, err)
 	}
 	return brokers, nil
 }
