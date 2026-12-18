@@ -92,10 +92,10 @@ Why metrics work this way, and what is deferred: [ADR-0003](adr/0003-measure-ser
 
   | Metric | Type | Labels | Answers |
   |---|---|---|---|
-  | `kafka_consumer_lag_seconds` | gauge | `group`, `topic`, `partition` | How long ago the message being handled was sent, or 0 if none is waiting: how far behind the consumer is |
+  | `kafka_consumer_lag_seconds` | gauge | `group`, `topic`, `partition` | How long ago the message being handled was sent, or how long the partition has failed to be read, or 0 if neither: how far behind the consumer is |
   | `notification_transfer_events_total` | counter | `result` (`applied`, `repeat`, `skipped`) | What became of each event. `skipped` should stay at 0: each one is a change missing from a feed, with the reason in the logs |
 
-  Lag is a time rather than a count of messages. "Feeds are five minutes behind" means the same on a quiet day and a busy one, and a count would need each partition's newest offset, which a consumer stops hearing while it's stuck on a message. It's worked out at each scrape, so a stuck partition's lag keeps growing.
+  Lag is a time rather than a count of messages. "Feeds are five minutes behind" means the same on a quiet day and a busy one, and a count would need each partition's newest offset, which a consumer stops hearing while it's stuck on a message. It's worked out at each scrape, so a stuck partition's lag keeps growing. So does that of a partition that can't be read (it has lost its leader, say), though no message has arrived to be late: its lag counts from the first failed fetch, and drops to 0 when a message gets through, or 30 seconds after the errors stop.
 
   Each partition is reported only by the pod that has it, so read the lag with `max()`. **No series at all is bad news too:** no pod has the partitions, because the consumers are down or can't reach Kafka. An alert needs both, a high lag and `absent()`. Time an event spends in the sender's outbox isn't counted; `outbox_oldest_waiting_seconds` has that.
 
