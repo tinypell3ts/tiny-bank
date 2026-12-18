@@ -19,7 +19,7 @@ Infrastructure comes first, so every service is born on Kubernetes.
 | 9 | Kafka via Strimzi (KRaft, topics declared in git) and `pkg/kafka` on franz-go: keyed messages in order, consumer groups, at-least-once delivery, the trace carried through | [09-kafka](09-kafka.md) |
 | 10 | Transactional outbox: every transfer change saved with its `TransferChanged` event and relayed to Kafka, in order per transfer, at least once; Kafka UI; backlog metrics | [10-outbox](10-outbox.md) |
 | 10.5 | Hot accounts: one very busy account (the funding account, a big merchant) split into shards, so payments into it don't queue for one row; measured with the load tool's hot mode | [10-5-hot-accounts](10-5-hot-accounts.md) |
-| 11 | Notification service | |
+| 11 | Notification service: each account's feed, built from the transaction service's events through an inbox, so a repeat changes nothing; consumer lag metric and dashboard | [11-notification-service](11-notification-service.md) |
 | 11.5 | Customer service + onboarding: a customer exists (and is verified) before any account is opened for them | |
 | 12 | Edge gateway + ingress: sign-in, and the customer ID comes from the signed-in caller, never the request body | |
 | 13 | Hardening (limits, NetworkPolicies, alerts) | |
