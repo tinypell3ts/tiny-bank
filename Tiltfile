@@ -63,6 +63,7 @@ go_service('hello', port=8080)
 go_service('account', port=8081)
 go_service('ledger', port=8082)
 go_service('transaction', port=8083, needs=['kafka'])  # sends its events to Kafka
+go_service('notification', port=8084, needs=['kafka'])  # reads them, to build each account's feed
 
 # --- Monitoring: Prometheus + Grafana (kube-prometheus-stack) ---
 # Installed with plain Helm through `make monitoring`, so it works the same with

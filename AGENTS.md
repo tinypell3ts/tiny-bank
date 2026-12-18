@@ -137,7 +137,7 @@ make docker-smoke SERVICE=x   # same for cmd/x
 make cluster-up               # create the local kind cluster "tiny-bank" (no-op if it exists)
 make image-load               # build IMAGE and load it into the cluster
 make cluster-down             # delete the cluster
-make deploy                   # build SERVICE (default hello) and helm-install exactly that build (needs make monitoring first; the transaction service also needs make strimzi and make kafka, or its events wait in its outbox)
+make deploy                   # build SERVICE (default hello) and helm-install exactly that build (needs make monitoring first; the transaction and notification services also need make strimzi and make kafka, or events wait in the outbox and feeds stay as they are)
 make undeploy                 # helm-uninstall SERVICE (deletes its database and data too)
 make chart-check              # helm lint + kubeconform (incl. CRD schemas) for every deploy/values/*.yaml and chart ci/*.yaml, and deploy/kafka/
 make monitoring               # install or upgrade Prometheus + Grafana in namespace "monitoring" (make dev does this)
@@ -159,7 +159,7 @@ make load-journals RATE=5 DURATION=1m # with make dev running: post random journ
 make dev-down                 # remove what Tilt deployed, INCLUDING every service database and its data (cluster, monitoring, CloudNativePG stay)
 ```
 
-Use `make dev` for everyday work, and `make deploy` for a one-off deploy without Tilt. Don't mix them for the same service: both create the same resources. A new service needs one `go_service(...)` line in the `Tiltfile`, with its own localhost port. Ports 8080 (hello), 8081 (account), 8082 (ledger), 8083 (transaction), 3000 (Grafana), 9090 (Prometheus), 16686 (Jaeger) and 8085 (Kafka UI) are taken.
+Use `make dev` for everyday work, and `make deploy` for a one-off deploy without Tilt. Don't mix them for the same service: both create the same resources. A new service needs one `go_service(...)` line in the `Tiltfile`, with its own localhost port. Ports 8080 (hello), 8081 (account), 8082 (ledger), 8083 (transaction), 8084 (notification), 3000 (Grafana), 9090 (Prometheus), 16686 (Jaeger) and 8085 (Kafka UI) are taken.
 
 `make deploy` tags each build `build-<hash of the image's layers>`, so unchanged code means no restart and changed code means a rollout. Never deploy a fixed tag like `:dev`, because Kubernetes can't tell it changed.
 
