@@ -54,8 +54,9 @@ type Change struct {
 
 // ErrMalformed marks an event that can never be applied, however often it's
 // tried, such as one with a kind or state this service doesn't know. It
-// wraps Change.Validate's errors, so a caller can tell it from a failure
-// that's worth retrying, like the database being down.
+// wraps Change.Validate's errors, and Postgres's when it refuses an event's
+// values, so a caller can tell them from a failure that's worth retrying,
+// like the database being down.
 var ErrMalformed = errors.New("malformed event")
 
 // Validate checks that c is something the feeds can show: a kind and state
