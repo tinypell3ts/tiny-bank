@@ -119,6 +119,29 @@ func TestAMalformedEventSavesNothing(t *testing.T) {
 	}
 }
 
+// TestAnEventPostgresRefusesIsMalformed: Validate can't know everything
+// Postgres won't store. Such an event would fail on every retry, holding up
+// the events behind it, so it's ErrMalformed too, and saves nothing.
+func TestAnEventPostgresRefusesIsMalformed(t *testing.T) {
+	pool := dbtest.Migrated(t, Migrations())
+	s := NewStore(pool)
+	nul := change(alice, StateFailed)
+	nul.FailureReason = "refused\x00" // text can't hold a NUL byte
+	if _, err := s.Apply(t.Context(), nul); !errors.Is(err, ErrMalformed) {
+		t.Errorf("Apply of a reason with a NUL byte = %v, want ErrMalformed", err)
+	}
+	if _, err := pool.Exec(t.Context(), `ALTER TABLE feed_items ADD CHECK (amount < 300)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(t.Context(), change(alice, StateCompleted)); !errors.Is(err, ErrMalformed) {
+		t.Errorf("Apply of an amount a constraint refuses = %v, want ErrMalformed", err)
+	}
+	var saved int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM inbox`).Scan(&saved); err != nil || saved != 0 {
+		t.Errorf("inbox holds %d events (%v), want none", saved, err)
+	}
+}
+
 // TestAFailedApplySavesNothing: the event's ID is only kept if its feed
 // changes are, so a retry after a failure applies it rather than skipping it.
 // A trigger makes the feed write fail after the inbox insert has run.
@@ -134,8 +157,8 @@ func TestAFailedApplySavesNothing(t *testing.T) {
 		}
 	}
 	c := change(alice, StateCompleted)
-	if _, err := s.Apply(t.Context(), c); err == nil {
-		t.Fatal("Apply with the feed write refused = nil, want an error")
+	if _, err := s.Apply(t.Context(), c); err == nil || errors.Is(err, ErrMalformed) {
+		t.Fatalf("Apply with the feed write refused = %v, want an error worth retrying", err)
 	}
 	if _, err := pool.Exec(t.Context(), `DROP TRIGGER refuse ON feed_items`); err != nil {
 		t.Fatal(err)
