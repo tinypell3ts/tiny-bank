@@ -30,12 +30,12 @@ flowchart LR
 
 ## Current
 
-Four services, `hello`, `account`, `ledger` and `transaction` (each of the last three with its own Postgres), plus the monitoring stack and the Postgres operator, running on a local kind cluster:
+Five services, `hello`, `account`, `ledger`, `transaction` and `notification` (each of the last four with its own Postgres), plus the monitoring stack and the Postgres operator, running on a local kind cluster:
 
 ```mermaid
 flowchart LR
     dev([Developer]) -->|make dev| tilt[Tilt]
-    tilt -->|build| img[hello, account, ledger, transaction images<br/>distroless, UID 65532]
+    tilt -->|build| img[hello, account, ledger, transaction, notification images<br/>distroless, UID 65532]
     tilt -->|helm chart: deploy/charts/service| k8s
     subgraph k8s [kind cluster: kind-tiny-bank]
         svc[Service hello] --> pod[Pod hello<br/>probes /healthz, /readyz<br/>/metrics]
@@ -56,6 +56,11 @@ flowchart LR
         tpod -->|DATABASE_URL| tdb[(transaction-db<br/>CloudNativePG)]
         prom -->|scrapes| tpod
         tpod -->|kit.Post /journals<br/>binary protobuf| lsvc
+        nsvc[Service notification] --> npod[Pod notification<br/>GET /accounts/id/feed<br/>consumer in background]
+        npod -->|DATABASE_URL| ndb[(notification-db<br/>CloudNativePG)]
+        prom -->|scrapes| npod
+        tpod -->|TransferChanged events| kafka
+        kafka -->|TransferChanged events| npod
         subgraph cnpgns [namespace: cnpg-system]
             cnpg[CloudNativePG operator]
         end
@@ -76,16 +81,18 @@ flowchart LR
     dev -->|localhost:8081 port-forward| apod
     dev -->|localhost:8082 port-forward| lpod
     dev -->|localhost:8083 port-forward| tpod
+    dev -->|localhost:8084 port-forward| npod
     cnpg -.runs.-> adb
     cnpg -.runs.-> ldb
     cnpg -.runs.-> tdb
+    cnpg -.runs.-> ndb
     dev -->|localhost:3000 Grafana, :9090 Prometheus| mon
     dev -->|localhost:16686 Jaeger UI| jns
 ```
 
 - **Image:** one shared `Dockerfile`, multi-stage, distroless and non-root.
 - **Cluster:** one-node kind cluster (`make cluster-up`).
-- **Deploy:** one shared Helm chart plus a small values file per service (`deploy/values/hello.yaml`, `account.yaml`, `ledger.yaml`, `transaction.yaml`). The chart also creates a `ServiceMonitor`, so Prometheus scrapes every service.
+- **Deploy:** one shared Helm chart plus a small values file per service (`deploy/values/hello.yaml`, `account.yaml`, `ledger.yaml`, `transaction.yaml`, `notification.yaml`). The chart also creates a `ServiceMonitor`, so Prometheus scrapes every service.
 - **Dev loop:** Tilt rebuilds and redeploys on save.
 - **Monitoring:** kube-prometheus-stack (Prometheus Operator, Prometheus, Grafana, kube-state-metrics) in the `monitoring` namespace, installed by `make monitoring`. See [observability.md](observability.md).
 - **Kafka:** the [Strimzi](https://strimzi.io) operator in the `kafka` namespace, installed by `make strimzi`. It turns a `Kafka` object into running brokers, with their storage and config, as CloudNativePG does for Postgres. Strimzi 1.x runs Kafka in KRaft mode, with no ZooKeeper. It runs one Kafka cluster, `tiny-bank` (`deploy/kafka/`): one node that is both broker and controller, Kafka 4.3, on a 1 GiB volume, reached inside the cluster at `tiny-bank-kafka-bootstrap.kafka:9092`. Topics are `KafkaTopic` objects in git, and Kafka UI (`make kafka-ui`, at `localhost:8085`) shows them, their messages decoded from `proto/`, and consumer groups, read-only. Services send and receive messages through `pkg/kafka`, on [franz-go](https://github.com/twmb/franz-go) ([ADR-0012](adr/0012-send-events-on-kafka-with-franz-go.md)), with `KAFKA_BROKERS` saying where Kafka is. The transaction service sends its events to it.
@@ -94,5 +101,6 @@ flowchart LR
 - **Account service:** `cmd/account` plus `services/account`. It connects to `account-db` and applies its migrations before serving, and offers `POST /accounts` and `GET /accounts/:id` on Typhon, as JSON following its contract, `proto/account/v1`. It's internal only (ClusterIP, no sign-in) until the edge gateway.
 - **Ledger service:** `cmd/ledger` plus `services/ledger`, with its own `ledger-db`. It records every movement of money as a double-entry journal whose entries add up to zero, locking the accounts it touches so balances can't race, and takes an idempotency key so a retried request moves money once. A busy account, such as a funding account or a big merchant, can be split into shards, so payments into it don't queue for one row ([ADR-0014](adr/0014-shard-busy-accounts.md)). Before moving money it checks every customer account with the account service (`ACCOUNT_URL`, `http://account` on the cluster), the first call between services: binary protobuf through `kit.Get`, with the request ID passed on. It offers `POST /journals`, `GET /journals/:id`, `GET /accounts/:id/balance` and `POST /accounts/:id/shards`, following `proto/ledger/v1`. Internal only, like the account service.
 - **Transaction service:** `cmd/transaction` plus `services/transaction`, with its own `transaction-db`. It saves each request to move money as a transfer (pending, then completed or failed) before posting its journal to the ledger (`LEDGER_URL`) with `kit.Post`, keyed by the transfer's own ID, so retries move money once. A background finisher on every pod retries what requests left pending ([ADR-0010](adr/0010-move-money-as-transfers-saved-before-the-ledger-is-called.md)). It offers `POST /transfers`, `POST /deposits` and `GET /transfers/:id`, following `proto/transaction/v1`. Each time a transfer is created, completed or failed, it announces it as a `TransferChanged` on the `transaction.transfers` topic, through a transactional outbox (`pkg/outbox`): the event is saved in the same transaction as the change, and a relay beside the finisher sends it to Kafka. Internal only.
+- **Notification service:** `cmd/notification` plus `services/notification`, with its own `notification-db`. It reads `TransferChanged` events from Kafka, in the consumer group `notification`, and keeps each account's feed: the transfers and deposits a customer sees in their app. An event can arrive twice, so each one's ID is saved in an inbox table in the same transaction as the feed change, and a repeat changes nothing. It offers `GET /accounts/:id/feed`, following `proto/notification/v1`. The feed is a view, a moment behind the transfers: the ledger is the record of anyone's money. Internal only.
 
 See [ADR-0002](adr/0002-run-everything-in-docker-on-kubernetes.md) for why we run on Kubernetes, [ADR-0003](adr/0003-measure-services-with-prometheus-red-metrics.md) for how we measure services, and [deploy/AGENTS.md](../deploy/AGENTS.md) for the rules.

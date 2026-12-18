@@ -1,0 +1,12 @@
+# notification's settings for the generic chart (deploy/charts/service).
+name: notification
+image:
+  repository: tiny-bank/notification
+# Its own Postgres, run by CloudNativePG: the chart creates notification-db and
+# passes DATABASE_URL to the service from the secret the operator generates.
+database:
+  enabled: true
+config:
+  # Where Kafka is (make kafka; make dev runs it first): the feeds are built
+  # from the transaction service's events on it.
+  KAFKA_BROKERS: tiny-bank-kafka-bootstrap.kafka:9092
