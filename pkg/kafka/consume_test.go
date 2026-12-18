@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -43,7 +44,7 @@ func consume(t *testing.T, brokers []string, group, topic string, handle Handler
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := Consume(ctx, brokers, group, []string{topic}, handle, discard); err != nil {
+		if err := Consume(ctx, brokers, group, []string{topic}, handle, discard, prometheus.NewRegistry()); err != nil {
 			t.Error(err)
 		}
 	}()

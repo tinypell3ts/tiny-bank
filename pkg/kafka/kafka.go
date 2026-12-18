@@ -22,9 +22,11 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/monzo/terrors"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel"
@@ -198,8 +200,16 @@ const (
 // a slow handler may still be running. Handlers that write must be safe
 // even then, the way the ledger's idempotency keys are. Handler errors are
 // logged to logger.
-func Consume(ctx context.Context, brokers []string, group string, topics []string, handle Handler, logger *slog.Logger) error {
+//
+// While it runs, reg has kafka_consumer_lag_seconds, how far behind each of
+// this member's partitions is. A member with no partitions has no series.
+func Consume(ctx context.Context, brokers []string, group string, topics []string, handle Handler, logger *slog.Logger, reg prometheus.Registerer) error {
 	c := &consumer{ctx: ctx, handle: handle, logger: logger, workers: map[topicPartition]*worker{}}
+	lag := newLagCollector(c, group)
+	if err := reg.Register(lag); err != nil {
+		return fmt.Errorf("kafka consumer lag metric: %w", err)
+	}
+	defer reg.Unregister(lag)
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
 		kgo.ConsumerGroup(group),
@@ -213,6 +223,10 @@ func Consume(ctx context.Context, brokers []string, group string, topics []strin
 		// with anyway. (A new group, or an offset older than the oldest
 		// message, starts at the oldest message either way.)
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		// Report every fetch error, even one franz-go will retry, like a
+		// partition with no leader: otherwise a partition that can't be read
+		// looks the same as one with nothing to read.
+		kgo.KeepRetryableFetchErrors(),
 		kgo.OnPartitionsAssigned(c.start),
 		kgo.OnPartitionsRevoked(c.stop),
 		kgo.OnPartitionsLost(c.stop),
@@ -230,6 +244,7 @@ func Consume(ctx context.Context, brokers []string, group string, topics []strin
 		if errs := fetches.Errors(); len(errs) > 0 {
 			for _, fe := range errs {
 				logger.ErrorContext(ctx, "kafka fetch", "topic", fe.Topic, "partition", fe.Partition, "error", fe.Err)
+				c.fetchFailed(topicPartition{fe.Topic, fe.Partition}, fe.Err, time.Now())
 			}
 			select { // don't spin on an error that won't go away
 			case <-ctx.Done():
@@ -261,6 +276,10 @@ type worker struct {
 	cancel  context.CancelFunc
 	batches chan []*kgo.Record
 	done    chan struct{}
+	// handling is when the message being handled was sent, or nil between
+	// batches. The worker writes it and a metrics scrape reads it.
+	handling atomic.Pointer[time.Time]
+	failure  fetchFailure // guarded by consumer.mu
 }
 
 func (c *consumer) start(_ context.Context, client *kgo.Client, assigned map[string][]int32) {
@@ -310,6 +329,7 @@ func (c *consumer) dispatch(client *kgo.Client, p kgo.FetchTopicPartition) {
 	c.mu.Lock()
 	w, ok := c.workers[topicPartition{p.Topic, p.Partition}]
 	if ok {
+		w.failure = fetchFailure{} // it can be read again
 		client.PauseFetchPartitions(map[string][]int32{p.Topic: {p.Partition}})
 	}
 	c.mu.Unlock()
@@ -333,6 +353,7 @@ func (c *consumer) run(client *kgo.Client, w *worker) {
 		case batch := <-w.batches:
 			handled := 0
 			for _, record := range batch {
+				w.handling.Store(&record.Timestamp)
 				if !handleUntilDone(w.ctx, record, c.handle, c.logger) {
 					break
 				}
@@ -342,6 +363,7 @@ func (c *consumer) run(client *kgo.Client, w *worker) {
 			if handled < len(batch) {
 				return // stopped: what's left is handled by whoever gets the partition
 			}
+			w.handling.Store(nil)
 			client.ResumeFetchPartitions(map[string][]int32{batch[0].Topic: {batch[0].Partition}})
 		}
 	}

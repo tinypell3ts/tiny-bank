@@ -128,6 +128,9 @@ func TestFeedsFollowTransferEvents(t *testing.T) {
 	if !kinds[notificationv1.FeedItemKind_FEED_ITEM_KIND_DEPOSIT] || !kinds[notificationv1.FeedItemKind_FEED_ITEM_KIND_TRANSFER_OUT] {
 		t.Errorf("alice's kinds = %v, want her deposit and her payment out", kinds)
 	}
+	if _, metrics := kittest.Get(t, base+"/metrics"); !strings.Contains(metrics, `kafka_consumer_lag_seconds{group="notification"`) {
+		t.Error("/metrics has no kafka_consumer_lag_seconds for the notification group")
+	}
 	if !strings.Contains(logs.String(), "skipped an event no feed can show") {
 		t.Errorf("expected the malformed event to be logged, got:\n%s", logs)
 	}

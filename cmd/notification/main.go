@@ -41,7 +41,7 @@ func routes(router *typhon.Router, deps db.Deps) error {
 	notification.RegisterRoutes(router, store, deps.Logger)
 	events := notification.NewTransferEvents(store, deps.Logger, deps.Metrics)
 	deps.Background(func(ctx context.Context) {
-		err := kafka.Consume(ctx, brokers, consumerGroup, []string{kafka.TransfersTopic}, events.Handle, deps.Logger)
+		err := kafka.Consume(ctx, brokers, consumerGroup, []string{kafka.TransfersTopic}, events.Handle, deps.Logger, deps.Metrics)
 		if err != nil {
 			deps.Logger.ErrorContext(ctx, "transfer events: no consumer, so feeds aren't updated", "error", err)
 		}
