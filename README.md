@@ -2,7 +2,7 @@
 
 A small core banking platform built from **Go microservices, Postgres, Kafka and Kubernetes**.
 
-> **Status:** four services on a local Kubernetes cluster with a one-command dev loop: `hello`; the **account service**, which opens and looks up accounts; the **ledger**, which records every movement of money as double-entry journals, with balances that can't race or go negative, idempotency keys that give each request one final answer, and an append-only audit trail; and the **transaction service**, which saves each request to move money as a transfer and sees it through to the ledger, retrying in the background when the ledger is slow or down. The ledger checks each account with the account service. Every service is built on a shared foundation (`pkg/kit`, `pkg/db`) on Typhon and terrors, which gives them the same startup, request IDs, logs, metrics and safe errors, checked by one conformance suite. Their APIs are protobuf contracts that CI checks for breaking changes. Every request is traced across services, queries and retries with OpenTelemetry, shown in Jaeger. Prometheus and Grafana run on the cluster, with dashboards for the ledger and for transfers.
+> **Status:** five services on a local Kubernetes cluster with a one-command dev loop: `hello`; the **account service**, which opens and looks up accounts; the **ledger**, which records every movement of money as double-entry journals, with balances that can't race or go negative, idempotency keys that give each request one final answer, and an append-only audit trail; the **transaction service**, which saves each request to move money as a transfer and sees it through to the ledger, retrying in the background when the ledger is slow or down; and the **notification service**, which builds each account's feed of payments from the transaction service's events on Kafka. The ledger checks each account with the account service. Every service is built on a shared foundation (`pkg/kit`, `pkg/db`) on Typhon and terrors, which gives them the same startup, request IDs, logs, metrics and safe errors, checked by one conformance suite. Their APIs are protobuf contracts that CI checks for breaking changes. Every request is traced across services, queries and retries with OpenTelemetry, shown in Jaeger. Prometheus and Grafana run on the cluster, with dashboards for the ledger, for transfers and for feeds.
 
 ## What it will be
 
@@ -77,7 +77,7 @@ curl -i -X POST localhost:8083/transfers -H 'Content-Type: application/json' \
 
 A 201 means it finished in the request (`state` completed, or failed with a `failure_reason`), and a 202 that it's still pending: `GET localhost:8083/transfers/<id>` shows when it's done. `POST /deposits` takes an `account_id` and moves money in from the funding account.
 
-Both accounts' feeds show the transfer a moment later, built by the notification service from the events the transaction service sends on Kafka:
+The sender's feed shows the transfer a moment later, and the receiver's does once it completes. The notification service builds them from the events the transaction service sends on Kafka:
 
 ```bash
 curl localhost:8084/accounts/<account id>/feed
