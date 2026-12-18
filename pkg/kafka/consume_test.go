@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka/kafkatest"
 	"github.com/tinypell3ts/tiny-bank/pkg/kit/kittest"
 )
 
@@ -91,7 +92,7 @@ func (h *handled) values() string {
 // and when a partition moves from one to the other, the first stops
 // handling it before the second starts, so no message succeeds twice.
 func TestAGroupSharesTheWork(t *testing.T) {
-	brokers := newKafka(t, "transfers", 4)
+	brokers := kafkatest.Cluster(t, 4, "transfers")
 	var sent [][2]string
 	for i := range 40 {
 		sent = append(sent, [2]string{fmt.Sprintf("account-%d", i), fmt.Sprint(i)})
@@ -134,7 +135,7 @@ func TestAGroupSharesTheWork(t *testing.T) {
 // TestAFailedMessageIsRetriedAndHoldsItsPartition: until a message is
 // handled, the ones after it on its partition wait, so order holds.
 func TestAFailedMessageIsRetriedAndHoldsItsPartition(t *testing.T) {
-	brokers := newKafka(t, "transfers", 1)
+	brokers := kafkatest.Cluster(t, 1, "transfers")
 	produce(t, brokers, "transfers", [2]string{"alice", "first"}, [2]string{"alice", "second"})
 
 	var got handled
@@ -156,7 +157,7 @@ func TestAFailedMessageIsRetriedAndHoldsItsPartition(t *testing.T) {
 // TestAStuckPartitionDoesntHoldUpTheOthers: while one partition's message
 // keeps failing, the other partitions' messages are still handled.
 func TestAStuckPartitionDoesntHoldUpTheOthers(t *testing.T) {
-	brokers := newKafka(t, "transfers", 2)
+	brokers := kafkatest.Cluster(t, 2, "transfers")
 	var sent [][2]string
 	for i := range 20 {
 		sent = append(sent, [2]string{fmt.Sprintf("account-%d", i), fmt.Sprint(i)})
@@ -185,7 +186,7 @@ func TestAStuckPartitionDoesntHoldUpTheOthers(t *testing.T) {
 // member carries on after it: nothing lost, and nothing handled twice just
 // because of the deploy.
 func TestAStoppingMemberCommitsWhatItHandled(t *testing.T) {
-	brokers := newKafka(t, "transfers", 1)
+	brokers := kafkatest.Cluster(t, 1, "transfers")
 	produce(t, brokers, "transfers", [2]string{"alice", "one"}, [2]string{"alice", "two"}, [2]string{"alice", "three"})
 
 	var first handled
@@ -214,7 +215,7 @@ func TestAStoppingMemberCommitsWhatItHandled(t *testing.T) {
 // producer's trace, under the span that sent the message.
 func TestTheTraceTravelsThroughKafka(t *testing.T) {
 	exporter := kittest.RecordSpans(t)
-	brokers := newKafka(t, "transfers", 1)
+	brokers := kafkatest.Cluster(t, 1, "transfers")
 	ctx, request := otel.Tracer("test").Start(t.Context(), "POST /transfers")
 	p, err := NewProducer(brokers)
 	if err != nil {

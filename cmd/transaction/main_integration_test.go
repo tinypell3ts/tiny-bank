@@ -13,17 +13,17 @@ import (
 
 	"github.com/monzo/typhon"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tinypell3ts/tiny-bank/pkg/db/dbtest"
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka"
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka/kafkatest"
 	"github.com/tinypell3ts/tiny-bank/pkg/kit/kittest"
 	transactionv1 "github.com/tinypell3ts/tiny-bank/proto/transaction/v1"
 	"github.com/tinypell3ts/tiny-bank/services/account"
 	"github.com/tinypell3ts/tiny-bank/services/ledger"
-	"github.com/tinypell3ts/tiny-bank/services/transaction"
 )
 
 func post(t *testing.T, url, body string) (int, http.Header, string) {
@@ -72,12 +72,7 @@ func startBank(t *testing.T) bank {
 		store := ledger.NewStore(dbtest.Migrated(t, ledger.Migrations()))
 		ledger.RegisterRoutes(r, ledger.NewService(store, ledger.AccountService{BaseURL: accountURL}, prometheus.NewRegistry()))
 	})
-	kafka, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(3, transaction.TransfersTopic))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(kafka.Close)
-	brokers := kafka.ListenAddrs()
+	brokers := kafkatest.Cluster(t, 3, kafka.TransfersTopic)
 	base, logs := kittest.Start(t, run, map[string]string{
 		"DATABASE_URL": dbtest.Database(t), "LEDGER_URL": ledgerURL, "KAFKA_BROKERS": strings.Join(brokers, ","),
 	})
@@ -208,7 +203,7 @@ type announced struct {
 // there are want of them, then a moment longer, so one too many shows.
 func readAnnounced(t *testing.T, brokers []string, want int) []announced {
 	t.Helper()
-	client, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.ConsumeTopics(transaction.TransfersTopic))
+	client, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.ConsumeTopics(kafka.TransfersTopic))
 	if err != nil {
 		t.Fatal(err)
 	}
