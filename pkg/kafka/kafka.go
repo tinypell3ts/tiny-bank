@@ -35,6 +35,12 @@ import (
 	"github.com/tinypell3ts/tiny-bank/pkg/obs"
 )
 
+// TransfersTopic carries the transaction service's TransferChanged events
+// (proto/transaction/v1/events.proto). It's here, not in that service, so a
+// consumer needn't import the producer's code. The topic itself is declared
+// in deploy/kafka/topics.yaml.
+const TransfersTopic = "transaction.transfers"
+
 // BrokersSetting is the setting that says where Kafka is: a comma-separated
 // list of host:port, tiny-bank-kafka-bootstrap.kafka:9092 on the cluster.
 const BrokersSetting = "KAFKA_BROKERS"

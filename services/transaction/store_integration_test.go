@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tinypell3ts/tiny-bank/pkg/db/dbtest"
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka"
 	transactionv1 "github.com/tinypell3ts/tiny-bank/proto/transaction/v1"
 )
 
@@ -173,8 +174,8 @@ func announced(t *testing.T, s *Store, id uuid.UUID) (states []transactionv1.Tra
 		var topic string
 		var value []byte
 		var e transactionv1.TransferChanged
-		if err := rows.Scan(&topic, &value); err != nil || proto.Unmarshal(value, &e) != nil || topic != TransfersTopic {
-			t.Fatalf("outbox row: %v, topic %q, want a TransferChanged on %s", err, topic, TransfersTopic)
+		if err := rows.Scan(&topic, &value); err != nil || proto.Unmarshal(value, &e) != nil || topic != kafka.TransfersTopic {
+			t.Fatalf("outbox row: %v, topic %q, want a TransferChanged on %s", err, topic, kafka.TransfersTopic)
 		}
 		if key := e.GetTransfer().GetIdempotencyKey(); key != "" {
 			t.Errorf("an event carries the caller's idempotency key %q, want it left out", key)

@@ -9,26 +9,15 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kerr"
-	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka/kafkatest"
 	"github.com/tinypell3ts/tiny-bank/pkg/kit/kittest"
 )
-
-// newKafka starts an in-memory Kafka with topic, of partitions partitions.
-func newKafka(t *testing.T, topic string, partitions int32) []string {
-	t.Helper()
-	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(partitions, topic))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cluster.Close)
-	return cluster.ListenAddrs()
-}
 
 // readAll reads n records from topic with franz-go directly.
 func readAll(t *testing.T, brokers []string, topic string, n int) []*kgo.Record {
@@ -53,7 +42,7 @@ func readAll(t *testing.T, brokers []string, topic string, n int) []*kgo.Record 
 // TestProduceKeepsAKeyOnOnePartition: every message with one key lands on
 // one partition, in the order it was sent.
 func TestProduceKeepsAKeyOnOnePartition(t *testing.T) {
-	brokers := newKafka(t, "transfers", 3)
+	brokers := kafkatest.Cluster(t, 3, "transfers")
 	p, err := NewProducer(brokers)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +73,7 @@ func TestProduceKeepsAKeyOnOnePartition(t *testing.T) {
 // send span, which is under the caller's span.
 func TestProduceSendsTheTrace(t *testing.T) {
 	exporter := kittest.RecordSpans(t)
-	brokers := newKafka(t, "transfers", 1)
+	brokers := kafkatest.Cluster(t, 1, "transfers")
 	p, err := NewProducer(brokers)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +105,7 @@ func TestProduceSendsTheTrace(t *testing.T) {
 // topics is off) is an error once ctx ends, and a failed span.
 func TestProduceFailsWhenKafkaWontStoreIt(t *testing.T) {
 	exporter := kittest.RecordSpans(t)
-	p, err := NewProducer(newKafka(t, "transfers", 1))
+	p, err := NewProducer(kafkatest.Cluster(t, 1, "transfers"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +124,7 @@ func TestProduceFailsWhenKafkaWontStoreIt(t *testing.T) {
 // TestProduceAllAnswersForEachMessage: a message Kafka won't take fails on
 // its own; the others are stored.
 func TestProduceAllAnswersForEachMessage(t *testing.T) {
-	brokers := newKafka(t, "transfers", 1)
+	brokers := kafkatest.Cluster(t, 1, "transfers")
 	p, err := NewProducer(brokers)
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +149,7 @@ func TestProduceAllAnswersForEachMessage(t *testing.T) {
 // together, each continue their own request's trace.
 func TestProduceAllKeepsEachMessagesOwnTrace(t *testing.T) {
 	exporter := kittest.RecordSpans(t)
-	brokers := newKafka(t, "transfers", 1)
+	brokers := kafkatest.Cluster(t, 1, "transfers")
 	p, err := NewProducer(brokers)
 	if err != nil {
 		t.Fatal(err)

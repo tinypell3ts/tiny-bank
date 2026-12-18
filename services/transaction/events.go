@@ -7,13 +7,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/tinypell3ts/tiny-bank/pkg/kafka"
 	"github.com/tinypell3ts/tiny-bank/pkg/outbox"
 	transactionv1 "github.com/tinypell3ts/tiny-bank/proto/transaction/v1"
 )
-
-// TransfersTopic is the Kafka topic the service's events go to
-// (deploy/kafka/topics.yaml).
-const TransfersTopic = "transaction.transfers"
 
 // AnnounceTransferChanged is the store's Announce: it saves a
 // TransferChanged event for t, as it is just after a change, in the outbox,
@@ -31,7 +28,7 @@ func AnnounceTransferChanged(ctx context.Context, tx pgx.Tx, t Transfer) error {
 	// or anything else they typed: it stays out of events, which every
 	// consumer, and anyone with Kafka UI, can read.
 	transfer.IdempotencyKey = ""
-	return outbox.Add(ctx, tx, TransfersTopic, []byte(t.ID.String()), &transactionv1.TransferChanged{
+	return outbox.Add(ctx, tx, kafka.TransfersTopic, []byte(t.ID.String()), &transactionv1.TransferChanged{
 		EventId:    uuid.New().String(),
 		OccurredAt: timestamppb.New(t.UpdatedAt),
 		Transfer:   transfer,
