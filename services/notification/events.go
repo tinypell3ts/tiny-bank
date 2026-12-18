@@ -45,34 +45,37 @@ func NewTransferEvents(feeds Applier, logger *slog.Logger, reg prometheus.Regist
 
 // Handle applies one event. Delivery is at least once, so a repeat is
 // expected, and the store skips it. An event that can never be applied, one
-// that isn't a TransferChanged or has a kind or state this service doesn't
-// know, is logged, counted and skipped: retrying it would hold up every
+// that isn't a TransferChanged, has a kind or state this service doesn't
+// know, or holds something the database can't store, is logged, counted and skipped: retrying it would hold up every
 // event after it on its partition, forever. Any other error, like the
 // database being down, is returned, so Consume offers the event again.
 func (e *TransferEvents) Handle(ctx context.Context, m kafka.Message) error {
 	var ev transactionv1.TransferChanged
-	err := proto.Unmarshal(m.Value, &ev)
-	if err != nil {
-		err = fmt.Errorf("%w: not a TransferChanged: %w", ErrMalformed, err)
-	}
-	applied := false
-	if err == nil {
-		applied, err = e.feeds.Apply(ctx, changeFromProto(&ev))
-	}
-	switch {
-	case errors.Is(err, ErrMalformed):
-		e.logger.ErrorContext(ctx, "skipped an event no feed can show", "topic", m.Topic,
-			"partition", m.Partition, "offset", m.Offset, "error", err)
-		e.events.WithLabelValues("skipped").Inc()
+	if err := proto.Unmarshal(m.Value, &ev); err != nil {
+		e.skip(ctx, m, fmt.Errorf("%w: not a TransferChanged: %w", ErrMalformed, err))
 		return nil
-	case err != nil:
-		return fmt.Errorf("apply transfer event: %w", err)
-	case !applied:
-		e.events.WithLabelValues("repeat").Inc()
-	default:
-		e.events.WithLabelValues("applied").Inc()
 	}
+	applied, err := e.feeds.Apply(ctx, changeFromProto(&ev))
+	if errors.Is(err, ErrMalformed) {
+		e.skip(ctx, m, err)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("apply transfer event: %w", err)
+	}
+	result := "applied"
+	if !applied {
+		result = "repeat"
+	}
+	e.events.WithLabelValues(result).Inc()
 	return nil
+}
+
+// skip records that m is in no feed, and why: the log says which message.
+func (e *TransferEvents) skip(ctx context.Context, m kafka.Message, why error) {
+	e.logger.ErrorContext(ctx, "skipped an event no feed can show", "topic", m.Topic,
+		"partition", m.Partition, "offset", m.Offset, "error", why)
+	e.events.WithLabelValues("skipped").Inc()
 }
 
 // changeFromProto turns an event into a Change, leniently: anything it can't
