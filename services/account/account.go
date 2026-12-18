@@ -1,16 +1,13 @@
 package account
 
 import (
-	"fmt"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 	"uuid"
 
 	"github.com/monzo/terrors"
 
 	"github.com/tinypell3ts/tiny-bank/pkg/money"
+	"github.com/tinypell3ts/tiny-bank/pkg/personname"
 )
 
 // Account is a customer's account. It holds money in exactly one currency, so
@@ -49,10 +46,6 @@ func errNotFound() error {
 	return &terrors.Error{Code: terrors.ErrNotFound + ".account", Message: "account not found", Params: map[string]string{}}
 }
 
-// maxHolderNameLen matches the accounts table's check. It counts characters,
-// not bytes, like Postgres's length().
-const maxHolderNameLen = 200
-
 // NewRequest is what's needed to open an account.
 type NewRequest struct {
 	CustomerID uuid.UUID
@@ -61,30 +54,18 @@ type NewRequest struct {
 }
 
 // Validate checks r and returns it tidied up (surrounding spaces removed from
-// the name). This is the one place the rules for a name live; the table
-// only checks its length.
+// the name). The rules for a name are personname's; the table only checks
+// its length.
 func (r NewRequest) Validate() (NewRequest, error) {
 	if r.CustomerID == uuid.Nil() {
 		// The type guarantees it's a well-formed UUID; the all-zero one means "not set".
 		return NewRequest{}, invalid("customer_id", "customer ID is required")
 	}
-	if !utf8.ValidString(r.HolderName) {
-		// Postgres would refuse the bytes with an encoding error; say so clearly instead.
-		return NewRequest{}, invalid("holder_name", "holder name must be valid UTF-8")
+	name, err := personname.Tidy("holder_name", r.HolderName)
+	if err != nil {
+		return NewRequest{}, err
 	}
-	r.HolderName = strings.TrimSpace(r.HolderName)
-	switch n := utf8.RuneCountInString(r.HolderName); {
-	case n == 0:
-		return NewRequest{}, invalid("holder_name", "holder name is required")
-	case n > maxHolderNameLen:
-		return NewRequest{}, invalid("holder_name", fmt.Sprintf("holder name must be at most %d characters", maxHolderNameLen))
-	}
-	if strings.ContainsFunc(r.HolderName, unicode.IsControl) {
-		// Newlines, tabs and similar have no place in a name and could break logs.
-		// Display tricks like right-to-left overrides are handled where names
-		// are shown, by isolating user text, not by a list of banned characters.
-		return NewRequest{}, invalid("holder_name", "holder name must not contain control characters")
-	}
+	r.HolderName = name
 	if r.Currency == (money.Currency{}) {
 		return NewRequest{}, invalid("currency", "currency is required")
 	}
