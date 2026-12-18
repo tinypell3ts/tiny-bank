@@ -211,7 +211,9 @@ func TestBrokers(t *testing.T) {
 			t.Errorf("Brokers(%q) = %v, %v; want %v", setting, got, err, want)
 		}
 	}
-	if _, err := Brokers(func(string) string { return " , " }); err == nil || !strings.Contains(err.Error(), BrokersSetting) {
-		t.Errorf("an empty setting: err = %v, want one naming %s", err, BrokersSetting)
+	for _, setting := range []string{" , ", "kafka:port", "a:9092,b:99999999999"} {
+		if _, err := Brokers(func(string) string { return setting }); err == nil || !strings.Contains(err.Error(), BrokersSetting) {
+			t.Errorf("Brokers(%q) = %v, want an error naming %s", setting, err, BrokersSetting)
+		}
 	}
 }

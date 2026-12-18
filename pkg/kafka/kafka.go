@@ -46,7 +46,10 @@ const TransfersTopic = "transaction.transfers"
 const BrokersSetting = "KAFKA_BROKERS"
 
 // Brokers reads BrokersSetting from getenv. It's required: a service that
-// sends or receives messages refuses to start without it.
+// sends or receives messages refuses to start without it, or with one that
+// isn't a list of addresses. Found later, when its background work makes a
+// client, a bad address would leave the service looking healthy while it
+// sent or received nothing.
 func Brokers(getenv func(string) string) ([]string, error) {
 	var brokers []string
 	for b := range strings.SplitSeq(getenv(BrokersSetting), ",") {
@@ -56,6 +59,9 @@ func Brokers(getenv func(string) string) ([]string, error) {
 	}
 	if len(brokers) == 0 {
 		return nil, fmt.Errorf("%s is required, like tiny-bank-kafka-bootstrap.kafka:9092", BrokersSetting)
+	}
+	if err := kgo.ValidateOpts(kgo.SeedBrokers(brokers...)); err != nil {
+		return nil, fmt.Errorf("%s: %w", BrokersSetting, err)
 	}
 	return brokers, nil
 }
