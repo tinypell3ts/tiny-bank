@@ -14,6 +14,7 @@ import (
 // customer is a made-up customer ID for tests.
 var customer = uuid.MustParse("c0ffee00-0000-4000-8000-000000000001")
 
+// The rules for a name are tested in pkg/personname; this checks they apply.
 func TestNewRequestValidate(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -23,16 +24,7 @@ func TestNewRequestValidate(t *testing.T) {
 	}{
 		{name: "valid", req: NewRequest{CustomerID: customer, HolderName: "Ada Lovelace", Currency: money.GBP()}, wantName: "Ada Lovelace"},
 		{name: "surrounding spaces trimmed", req: NewRequest{CustomerID: customer, HolderName: "  Ada  ", Currency: money.EUR()}, wantName: "Ada"},
-		{name: "accents and other scripts are fine", req: NewRequest{CustomerID: customer, HolderName: "Zoë 山田", Currency: money.JPY()}, wantName: "Zoë 山田"},
-		{name: "Persian name with a zero-width non-joiner", req: NewRequest{CustomerID: customer, HolderName: "مهر\u200cنوش", Currency: money.GBP()}, wantName: "مهر\u200cنوش"},
-		{name: "exactly 200 characters", req: NewRequest{CustomerID: customer, HolderName: strings.Repeat("é", 200), Currency: money.GBP()}, wantName: strings.Repeat("é", 200)},
 		{name: "empty name", req: NewRequest{CustomerID: customer, HolderName: "", Currency: money.GBP()}, wantErr: "holder name is required"},
-		{name: "only spaces", req: NewRequest{CustomerID: customer, HolderName: "   ", Currency: money.GBP()}, wantErr: "holder name is required"},
-		// 201 two-byte characters is 402 bytes: the limit must count characters.
-		{name: "201 characters", req: NewRequest{CustomerID: customer, HolderName: strings.Repeat("é", 201), Currency: money.GBP()}, wantErr: "at most 200 characters"},
-		{name: "newline in name", req: NewRequest{CustomerID: customer, HolderName: "Ada\nLovelace", Currency: money.GBP()}, wantErr: "control characters"},
-		{name: "invalid UTF-8", req: NewRequest{CustomerID: customer, HolderName: "Ada\xff", Currency: money.GBP()}, wantErr: "valid UTF-8"},
-		{name: "tab in name", req: NewRequest{CustomerID: customer, HolderName: "Ada\tLovelace", Currency: money.GBP()}, wantErr: "control characters"},
 		{name: "no customer", req: NewRequest{HolderName: "Ada", Currency: money.GBP()}, wantErr: "customer ID is required"},
 		{name: "no currency", req: NewRequest{CustomerID: customer, HolderName: "Ada", Currency: money.Currency{}}, wantErr: "currency is required"},
 	}

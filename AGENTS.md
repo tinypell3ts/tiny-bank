@@ -99,6 +99,7 @@ Current:
 │   └── kafkatest/       # tests' Kafka, in memory: Cluster starts one with the topics a test needs
 ├── pkg/outbox/          # transactional outbox: Add saves an event in the caller's transaction (with its trace); Relay sends them to Kafka in order, one pod at a time (advisory lock), deleting each once stored; backlog metrics
 ├── pkg/money/           # Money (int64 minor units + Currency): Add/Sub that never mix currencies or overflow; MaxAmount, the largest single movement
+├── pkg/personname/      # the rules for a person's name (length, no control characters), the same in every service that takes one
 ├── proto/               # protobuf contracts (buf), one versioned package per service API, plus generated Go
 ├── deploy/
 │   ├── kind/            # local kind cluster config
